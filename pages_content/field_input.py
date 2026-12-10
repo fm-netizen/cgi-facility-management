@@ -83,5 +83,5 @@ def show():
                 if not author:
                     st.error("입력자 이름을 입력하세요.")
                 else:
-                    ok, msg = update_status(int(r["_row"]), new_status, note, author, r["비고"])
+                    ok, msg = update_status(int(r["_row"]), new_status, note, author, r["비고"], number=r["번호"])
                     (st.success if ok else st.error)(f"#{r['번호']} {msg}" if ok else msg)

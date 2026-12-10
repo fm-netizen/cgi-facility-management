@@ -53,15 +53,19 @@ def show(embedded=False):
     st.session_state.author = author
     tab1, tab2, tab3 = st.tabs(["✏️ 상태 기록", "🕘 이력", "➕ 설비 추가"])
     labels = [f"{r['설비ID']} · {r['설비명']}" for _, r in eq.iterrows()]
+    # 상단 필터(상태·카테고리·구역)로 고른 설비만 상태 기록 목록에 표시
+    pick_labels = [f"{r['설비ID']} · {r['설비명']}" for _, r in view.iterrows()] or labels
 
     with tab1:
         if not labels:
             st.info("등록된 설비가 없습니다.")
         else:
-            pick = st.selectbox("설비", labels, key="eq_pick")
-            eid = pick.split(" · ")[0]
-            cur = eq.set_index("설비ID")["현재 상태"].get(eid, A.NORMAL)
-            st.caption(f"현재: {cur}")
+            PH = "— 설비를 선택하세요 —"
+            pick = st.selectbox("설비", [PH] + pick_labels, key="eq_pick",
+                                help="위 필터(상태·카테고리·구역)에 맞는 설비만 표시됩니다")
+            eid = pick.split(" · ")[0] if pick != PH else ""
+            cur = eq.set_index("설비ID")["현재 상태"].get(eid, A.NORMAL) if eid else A.NORMAL
+            st.caption(f"현재: {cur}" if eid else "설비를 먼저 선택하세요.")
             spoken = voice.voice_box("eq_voice", "🎤 말로 점검 결과 입력")
             vn = st.session_state.get("eq_voice_n", 0)
             with st.form(f"eq_status_{vn}", clear_on_submit=True):
@@ -71,7 +75,9 @@ def show(embedded=False):
                 note = st.text_area("비고", value=spoken, placeholder="점검 결과·고장 증상·조치 내용",
                                     key=f"eq_note_{vn}_{len(spoken)}")
                 if st.form_submit_button("기록", type="primary", width="stretch"):
-                    if not author:
+                    if not eid:
+                        st.error("설비를 먼저 선택하세요.")
+                    elif not author:
                         st.error("기록자 이름을 입력하세요.")
                     else:
                         ok, msg = A.add_status("설비", eid, status, note, author, ref=ref)

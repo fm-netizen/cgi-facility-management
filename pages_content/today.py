@@ -62,7 +62,7 @@ def _mine_actions(r, me):
         st.session_state.today_flash = (ok, msg)
         st.rerun()
     if c3.button("✅ 완료", key=f"d_{r['_row']}", width="stretch", type="primary"):
-        ok, msg = update_status(int(r["_row"]), "완료", note, me, r["비고"])
+        ok, msg = update_status(int(r["_row"]), "완료", note, me, r["비고"], number=r["번호"])
         st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
         st.rerun()
 
@@ -78,7 +78,7 @@ def _row(r, t, me, kind):
             _mine_actions(r, me)
         elif kind == "pool":
             if st.button("✋ 내가 맡기", key=f"c_{r['_row']}", width="stretch"):
-                ok, msg = set_assignee(int(r["_row"]), me, "담당 맡음", me, r["비고"])
+                ok, msg = set_assignee(int(r["_row"]), me, "담당 맡음", me, r["비고"], number=r["번호"])
                 st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
                 st.rerun()
 
@@ -137,7 +137,7 @@ def show():
                                      label_visibility="collapsed")
                 if a2.button("배정", key=f"as_{r['_row']}", width="stretch") and who:
                     ok, msg = set_assignee(int(r["_row"]), ", ".join(who), f"팀장 배정 → {', '.join(who)}",
-                                           me, r["비고"])
+                                           me, r["비고"], number=r["번호"])
                     try:
                         import notify
                         notify.slack_team(f"📌 #{r['번호']} {r['할 일']} → {', '.join(who)} 배정 (by {me})")
