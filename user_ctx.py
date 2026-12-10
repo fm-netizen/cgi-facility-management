@@ -26,7 +26,8 @@ def is_manager(role) -> bool:
 def _user_pins():
     try:
         p = st.secrets.get("user_pins")
-        return {str(k).strip(): str(v).strip() for k, v in dict(p).items()} if p else {}
+        return {str(k).strip(): str(v).strip() for k, v in dict(p).items()
+                if isinstance(v, (str, int)) and not str(v).startswith("http")} if p else {}
     except Exception:
         return {}
 

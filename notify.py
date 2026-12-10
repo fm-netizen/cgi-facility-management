@@ -12,22 +12,38 @@ import streamlit as st
 
 
 def _secret(key):
+    """맨 위에 없으면 [표] 안도 찾음 — Secrets에 [user_pins] 같은 표를 위에 붙여 넣어
+    아래 키가 표 안으로 들어가도 동작하도록."""
     try:
-        return st.secrets.get(key, "")
+        v = st.secrets.get(key, "")
+        if v:
+            return v
+        for k in st.secrets.keys():
+            sub = st.secrets.get(k)
+            if hasattr(sub, "get") and sub.get(key):
+                return sub.get(key)
     except Exception:
-        return ""
+        pass
+    return ""
+
+
+_LAST = {"why": ""}
 
 
 def slack_team(text: str) -> bool:
     url = _secret("slack_webhook_url")
     if not url:
+        _LAST["why"] = "미설정"
         return False
     try:
         req = urllib.request.Request(url, data=json.dumps({"text": text}).encode("utf-8"),
                                      headers={"Content-Type": "application/json"}, method="POST")
         with urllib.request.urlopen(req, timeout=8) as r:
-            return 200 <= r.status < 300
-    except Exception:
+            ok = 200 <= r.status < 300
+            _LAST["why"] = "" if ok else f"HTTP {r.status}"
+            return ok
+    except Exception as e:
+        _LAST["why"] = f"전송 실패 ({getattr(e, 'code', '') or type(e).__name__})"
         return False
 
 
@@ -39,4 +55,7 @@ def call_lead(title: str, body: str) -> bool:
 
 
 def result_msg(sent: bool) -> str:
-    return "💬 Slack 알림 전송" if sent else "💬 Slack 미설정 — 알림 생략"
+    if sent:
+        return "💬 Slack 알림 전송"
+    why = _LAST["why"] or "미설정"
+    return "💬 Slack 미설정 — 알림 생략" if why == "미설정" else f"💬 Slack {why} — Webhook 확인 필요"
