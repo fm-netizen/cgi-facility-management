@@ -14,6 +14,14 @@ def workers():
     return d["workers"]
 
 
+def _on_pick():
+    """선택 즉시(화면을 다시 그리기 전) 반영 → 사이드바 이름·메뉴가 한 박자 늦지 않게."""
+    p = st.session_state.get("me_pick")
+    if p:
+        st.session_state.me = p
+        st.query_params["me"] = p
+
+
 def current_user(show_picker=True):
     """(이름, 역할) 반환. 미선택이면 (None, None)."""
     w = workers()
@@ -26,7 +34,8 @@ def current_user(show_picker=True):
     me = st.session_state.get("me")
     if show_picker:
         idx = names.index(me) if me in names else None
-        pick = st.selectbox("👤 나는", names, index=idx, placeholder="이름 선택", key="me_pick")
+        pick = st.selectbox("👤 나는", names, index=idx, placeholder="이름 선택", key="me_pick",
+                            on_change=_on_pick)
         if pick and pick != me:
             st.session_state.me = pick
             st.query_params["me"] = pick
