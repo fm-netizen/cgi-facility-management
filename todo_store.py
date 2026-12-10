@@ -92,9 +92,20 @@ def _fmt(d):
     return d.strftime("%Y-%m-%d") if d else ""
 
 
+def _split_asset(asset):
+    """'LDY-01' → ('LDY', 'LDY-01'), 'LDY' → ('LDY', ''). R열=구역 ID, S열=설비 ID (12/1 분리)."""
+    import re as _re
+    a = (asset or "").strip().upper()
+    if _re.fullmatch(r"[A-Z0-9]{3}-\d{2}", a):
+        return a[:3], a
+    return a, ""
+
+
 def add_todo(group, task, category, priority, due, status, note, author,
-             assignee="", urgency="", asset="", source="직접 입력"):
-    """다음 빈 행(번호만 있는 행 포함)에 할 일 추가. (성공여부, 메시지)"""
+             assignee="", urgency="", asset="", source="직접 입력", done_date=None):
+    """다음 빈 행(번호만 있는 행 포함)에 할 일 추가. (성공여부, 메시지)
+    asset: 설비 ID(예 LDY-01)면 R=구역·S=설비로 나눠 저장, 구역 ID면 R만.
+    done_date: 사후 기록 완료일(없으면 오늘)."""
     try:
         ws = _worksheet()
         if ws is None:
@@ -114,10 +125,11 @@ def add_todo(group, task, category, priority, due, status, note, author,
             number = str(max(nums) + 1 if nums else 1)
         t = today()
         note_text = f"[현장입력·{author}] {note}".strip() if author else note
+        zone, equip = _split_asset(asset)
         row = [number, group, task, category, priority, _fmt(t), _fmt(due),
-               _fmt(t) if status == "완료" else "", status, source, note_text]
+               _fmt(done_date or t) if status == "완료" else "", status, source, note_text]
         ws.batch_update([{"range": f"A{target}:K{target}", "values": [row]},
-                         {"range": f"P{target}:R{target}", "values": [[assignee, urgency, asset]]}],
+                         {"range": f"P{target}:S{target}", "values": [[assignee, urgency, zone, equip]]}],
                         value_input_option="USER_ENTERED")
         load_todos.clear()
         return True, f"#{number} 등록 완료"

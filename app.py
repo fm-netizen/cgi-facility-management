@@ -107,7 +107,7 @@ st.sidebar.markdown(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.7.1 · 2026-12-09")
+st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.7.2 · 2026-12-09")
 
 # ── Page Router ──────────────────────────────────────────────
 page = st.session_state.page
