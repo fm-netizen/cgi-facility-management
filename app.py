@@ -67,9 +67,11 @@ for label, key in pages.items():
 
 st.sidebar.markdown("---")
 
-# ── Quick Links (사이드바) ────────────────────────────────────
-st.sidebar.markdown("**🔗 바로가기**")
-for label, url in QUICK_LINKS.items():
+# ── Quick Links (사이드바) — 원본 시트 링크는 팀장·관리자만 ─────────
+_links = QUICK_LINKS if _is_mgr(_role) else {k: v for k, v in QUICK_LINKS.items() if "slack" in v.lower()}
+if _links:
+    st.sidebar.markdown("**🔗 바로가기**")
+for label, url in _links.items():
     if url.startswith("YOUR"):
         st.sidebar.markdown(
             f"<a style='display:block; padding:6px 8px; margin:3px 0; "
@@ -107,7 +109,7 @@ st.sidebar.markdown(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.7.4 · 2026-12-10")
+st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.7.5 · 2026-12-10")
 
 # ── Page Router ──────────────────────────────────────────────
 page = st.session_state.page

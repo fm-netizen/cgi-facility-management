@@ -174,6 +174,59 @@ def show():
     for _, r in pool.head(30).iterrows():
         _row(r, t, me, "pool")
 
+    _my_record(df, me, t)
+
+
+def _by_me(df, me):
+    note = df["비고"].fillna("")
+    return _mine(df, me) | note.str.contains(f" {me}:", regex=False) | note.str.startswith(f"{me}:")
+
+
+def _my_record(df, me, t):
+    """✅ 내가 한 일 — 완료한 할 일 + 작업 시간 기록(⏱ 작업 로그)."""
+    st.subheader("✅ 내가 한 일")
+    span = st.radio("기간", ["오늘", "7일", "30일"], index=1, horizontal=True,
+                    key="rec_span", label_visibility="collapsed")
+    since = t - timedelta(days={"오늘": 0, "7일": 6, "30일": 29}[span])
+
+    done = df[(df["상태"] == "완료") & df["완료일"].map(lambda d: d is not None and d >= since)]
+    done = done[_by_me(done, me)].sort_values("완료일", ascending=False)
+
+    segs = pd.DataFrame()
+    d = ws.load_all()
+    if d is not None and not d["log"].empty:
+        log = d["log"]
+        log = log[(log["기록자"] == me) & log["시작"].map(lambda x: x is not None and x.date() >= since)]
+        if not log.empty:
+            wo = d["wo"].set_index("WO번호")
+            segs = pd.DataFrame({
+                "날짜": log["시작"].map(lambda x: f"{x:%m/%d}"),
+                "할 일": log["WO번호"].map(lambda n: (f"#{wo.at[n, '할일#']} " if n in wo.index and wo.at[n, "할일#"] else "")
+                                         + (wo.at[n, "작업내용"] if n in wo.index else n)),
+                "시작": log["시작"].map(lambda x: f"{x:%H:%M}"),
+                "종료": log["종료"].map(lambda x: f"{x:%H:%M}" if x is not None else "진행 중"),
+                "시간(h)": pd.to_numeric(log["시간(h)"], errors="coerce").fillna(0).round(2),
+                "_k": log["시작"],
+            }).sort_values("_k", ascending=False).drop(columns="_k")
+
+    hrs = float(segs["시간(h)"].sum()) if not segs.empty else 0.0
+    c = st.columns(2)
+    c[0].metric(f"완료 ({span})", f"{len(done)}건")
+    c[1].metric(f"작업 시간 ({span})", f"{hrs:.1f}h")
+
+    if done.empty and segs.empty:
+        st.caption("기록 없음")
+        return
+    if not done.empty:
+        v = done[["완료일", "번호", "할 일"]].copy()
+        v["완료일"] = v["완료일"].map(lambda x: f"{x:%m/%d}")
+        v["번호"] = "#" + v["번호"].astype(str)
+        st.markdown("**완료한 할 일**")
+        st.dataframe(v, width="stretch", hide_index=True)
+    if not segs.empty:
+        st.markdown("**작업 시간 기록**")
+        st.dataframe(segs, width="stretch", hide_index=True)
+
 
 
 def team_status():
