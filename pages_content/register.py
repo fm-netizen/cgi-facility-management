@@ -10,7 +10,7 @@ from user_ctx import current_user
 KINDS = ["🚨 고장·긴급", "📋 할 일", "📝 메모"]
 
 
-def _zone_equip(prefix):
+def _zone_equip(prefix, n=0):
     """구역 → 설비 순서 선택 (구역을 고르면 그 구역 설비만). 반환: (구역ID, 설비ID, 표시문구)"""
     import asset_store as A
     assets = A.load_assets()
@@ -18,12 +18,12 @@ def _zone_equip(prefix):
     equip = assets["equip"] if assets else None
     zl = ["(선택 안 함)"] + ([f"{r['구역ID']} · {r['구역명']}" for _, r in zones.iterrows()]
                              if zones is not None else [])
-    zp = st.selectbox("📍 구역", zl, key=f"{prefix}_zone")
+    zp = st.selectbox("📍 구역", zl, key=f"{prefix}_zone_{n}")
     zid = "" if zp.startswith("(") else zp.split(" · ")[0]
     el = ["(설비 아님 / 모름)"]
     if equip is not None and zid:
         el += [f"{r['설비ID']} · {r['설비명']}" for _, r in equip[equip["구역ID"] == zid].iterrows()]
-    ep = st.selectbox("⚙️ 설비", el, key=f"{prefix}_equip")
+    ep = st.selectbox("⚙️ 설비", el, key=f"{prefix}_equip_{n}")
     eid = "" if ep.startswith("(") else ep.split(" · ")[0]
     where = " / ".join(x for x in (zp if zid else "", ep if eid else "") if x)
     return zid, eid, where
@@ -34,11 +34,11 @@ def _todo_form(me):
     flash = st.session_state.pop("todo_flash", None)
     if flash:
         (st.success if flash[0] else st.error)(flash[1])
-    zid, eid, where = _zone_equip("todo")
+    n = st.session_state.get("todo_voice_n", 0)     # 저장할 때마다 바뀌어 입력란이 새로 시작됨
+    zid, eid, where = _zone_equip("todo", n)
     if not zid:
         st.caption("⚠ 구역·설비를 고르지 않으면 설비 이력에 남지 않습니다 (저장은 가능).")
     spoken = voice.voice_box("todo_voice", "🎤 말로 입력")
-    n = st.session_state.get("todo_voice_n", 0)
     with st.form(f"todo_form_{n}"):
         task = st.text_area("할 일 *", value=spoken, height=90, key=f"todo_t_{n}_{len(spoken)}")
         c1, c2 = st.columns(2)
@@ -73,8 +73,6 @@ def _todo_form(me):
             if ok:
                 st.session_state.todo_last = (sig, time.time())
                 voice.clear("todo_voice")          # 입력란 초기화(폼 키 변경)
-                for k in ("todo_zone", "todo_equip"):
-                    st.session_state.pop(k, None)
                 st.session_state.todo_flash = (True, msg + (" (사후 기록·완료)" if after else ""))
                 st.rerun()
             st.error(msg)

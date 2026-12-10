@@ -33,6 +33,16 @@ def _sort(df, t):
     return df.assign(_k=key, _u=urg).sort_values(["_u", "_k"])
 
 
+def _sort_mine(df, t):
+    """내 할 일 순서 (12/10 요청): ① 진행 중(어제부터 이어서 하는 일) → ② 마감일 빠른 순
+    (지연 건이 자연히 맨 앞) → ③ 마감일 없음. 같은 조건이면 긴급도(P1→P4) 순."""
+    from datetime import date as _d
+    prog = (df["상태"] != "진행 중").astype(int)
+    due = df["마감일"].map(lambda d: d if d else _d(9999, 12, 31))
+    urg = df["긴급도"].map(lambda u: u[:2] if u else "P9")
+    return df.assign(_p=prog, _d=due, _u=urg).sort_values(["_p", "_d", "_u"])
+
+
 def _open_wo(todo_no):
     d = ws.load_all()
     if d is None:
@@ -106,7 +116,7 @@ def show():
     unassigned = open_df["담당자"].str.strip() == ""
     lead_wait = unassigned & open_df["비고"].str.contains(LEAD_TAG, regex=False)
 
-    mine = _sort(open_df[_mine(open_df, me)], t)
+    mine = _sort_mine(open_df[_mine(open_df, me)], t)
     mine_now = mine[mine["마감일"].map(lambda d: d is None or d <= t + timedelta(days=3))
                     | (mine["상태"] == "진행 중")]
     pool = _sort(open_df[unassigned & ~lead_wait & (soon | urgent)], t)
