@@ -7,25 +7,9 @@ from todo_store import (load_todos, add_todo, update_status, today,
 
 
 def _check_pin():
-    """Secrets의 app_pin과 비교. 설정이 없으면 입력 차단."""
-    if st.session_state.get("pin_ok"):
-        return True
-    try:
-        pin = st.secrets.get("app_pin")
-    except Exception:
-        pin = None
-    if not pin:
-        st.error("입력 기능 잠금: Streamlit Secrets에 app_pin이 설정되지 않았습니다.")
-        return False
-    with st.form("pin_form"):
-        entered = st.text_input("직원 PIN", type="password")
-        if st.form_submit_button("확인", type="primary"):
-            if hmac.compare_digest(str(entered), str(pin)):
-                st.session_state.pin_ok = True
-                st.rerun()
-            else:
-                st.error("PIN이 맞지 않습니다.")
-    return False
+    """개인 PIN(user_pins) 또는 공용 PIN 확인 — user_ctx.check_login으로 통일."""
+    from user_ctx import check_login
+    return check_login()
 
 
 def show():

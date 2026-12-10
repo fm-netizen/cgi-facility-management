@@ -13,8 +13,9 @@ def show():
     st.title("📊 관리 (개발자 전용)")
     if not _check_pin():
         return
-    me, role = current_user(show_picker=False)
-    if not is_manager(role):
+    me, _ = current_user(show_picker=False)
+    from user_ctx import login_role
+    if not is_manager(login_role()):
         st.warning("개발자 전용 화면입니다.")
         return
     t1, t2, t3, t4 = st.tabs(["📊 대시보드", "👥 팀 현황", "🎫 작업 티켓·검수", "🗓️ 정기 업무"])

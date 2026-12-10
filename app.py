@@ -34,15 +34,20 @@ ALIASES = {"report": "register", "field_input": "register", "memo": "register",
            "equipment": "status", "facility": "status",
            "home": "manage", "work_orders": "manage", "maintenance": "manage"}
 
-# 역할 판별 (👷 작업자 탭의 '역할'이 팀장이면 관리자 메뉴)
+# 역할 판별 — 메뉴 권한은 '로그인한 사람' 기준 (팀장이 다른 사람으로 보기 중이어도 유지)
 _role = ""
 try:
-    from user_ctx import workers as _workers, is_manager as _is_mgr
-    _me = st.session_state.get("me") or st.query_params.get("me")
+    from user_ctx import workers as _workers, is_manager as _is_mgr, login_user, logout
+    _me = login_user() or st.query_params.get("me")
     _w = _workers()
     if _me and _w is not None and _me in _w["이름"].tolist():
         _role = _w.set_index("이름")["역할"].get(_me, "")
         st.sidebar.caption(f"👤 {_me} · {_role or '작업자'}")
+        _view = st.session_state.get("me")
+        if _view and _view != _me:
+            st.sidebar.caption(f"👁 {_view} 화면 보는 중")
+        if st.session_state.get("pin_ok"):
+            st.sidebar.button("🔓 로그아웃", key="nav_logout", width="stretch", on_click=logout)
 except Exception:
     _is_mgr = lambda r: False
 if _is_mgr(_role):
@@ -109,7 +114,7 @@ st.sidebar.markdown(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.7.6 · 2026-12-10")
+st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.7.7 · 2026-12-10")
 
 # ── Page Router ──────────────────────────────────────────────
 page = st.session_state.page
