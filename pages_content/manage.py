@@ -1,4 +1,4 @@
-"""📊 관리 (팀장 전용) — 대시보드 · 팀 현황 · 작업 티켓(검수) · 정기 업무 · 시트 바로가기."""
+"""📊 관리 (개발자 전용) — 대시보드 · 팀 현황 · 작업 티켓(검수) · 정기 업무 · 시트 바로가기."""
 import streamlit as st
 
 from pages_content import home, maintenance, today
@@ -10,12 +10,12 @@ from user_ctx import current_user, is_manager
 
 
 def show():
-    st.title("📊 관리 (팀장 전용)")
+    st.title("📊 관리 (개발자 전용)")
     if not _check_pin():
         return
     me, role = current_user(show_picker=False)
     if not is_manager(role):
-        st.warning("팀장 전용 화면입니다.")
+        st.warning("개발자 전용 화면입니다.")
         return
     t1, t2, t3, t4 = st.tabs(["📊 대시보드", "👥 팀 현황", "🎫 작업 티켓·검수", "🗓️ 정기 업무"])
     with t1:
