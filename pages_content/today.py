@@ -107,23 +107,24 @@ def _table(df, t, key, marks):
     if df.empty:
         return None
     v = pd.DataFrame({
-        " ": df["번호"].map(lambda n: marks.get(str(n), "")),
-        "#": df["번호"].astype(str),
+        "#": df["번호"].map(lambda n: f"{marks.get(str(n), '')} {n}".strip()),
         "할 일": df["할 일"],
         "마감": df["마감일"].map(lambda d: _due_txt(d, t)),
         "상태": df["상태"],
         "구역": df["구역·설비 ID"].fillna(""),
     })
     ev = st.dataframe(v, hide_index=True, width="stretch", key=key,
-                      on_select="rerun", selection_mode="single-row",
+                      on_select="rerun", selection_mode=["single-row", "single-cell"],
                       height=min(38 + 35 * len(v), 420),
-                      column_config={" ": st.column_config.TextColumn(width=30),
-                                     "#": st.column_config.TextColumn(width=45),
+                      column_config={"#": st.column_config.TextColumn(width="small"),
                                      "할 일": st.column_config.TextColumn(width="large"),
                                      "마감": st.column_config.TextColumn(width=90),
                                      "상태": st.column_config.TextColumn(width=70),
                                      "구역": st.column_config.TextColumn(width=70)})
-    rows = ev.selection.rows if ev and ev.selection else []
+    sel = ev.selection if ev else None
+    rows = list(sel.rows) if sel and sel.get("rows") else []
+    if not rows and sel and sel.get("cells"):          # 칸(셀)만 눌러도 그 줄로 인식
+        rows = [sel.cells[0][0]]
     if not rows or rows[0] >= len(df):
         return None
     return df.iloc[rows[0]]
@@ -210,7 +211,7 @@ def show():
     if mine_now.empty:
         st.caption("3일 내 할 일 없음")
     else:
-        st.caption("줄을 누르면 시작·완료 버튼이 나옵니다 · 🟢 작업 중 · ⏸ 일시정지")
+        st.caption("줄(아무 칸)을 누르면 아래에 시작·완료 버튼이 나옵니다 · 🟢 작업 중 · ⏸ 일시정지")
         sel = _table(mine_now.head(30), t, "tbl_mine", marks)
         if sel is not None:
             _action_panel(sel, t, me, "mine")
