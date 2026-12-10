@@ -93,6 +93,55 @@ def _row(r, t, me, kind):
                 st.rerun()
 
 
+def _wo_marks():
+    """할일# → 작업 티켓 표시(🟢 진행 / ⏸ 일시정지)."""
+    d = ws.load_all()
+    if d is None or d["wo"].empty:
+        return {}
+    wo = d["wo"][d["wo"]["상태"].isin(ws.OPEN_WO)]
+    return {str(r["할일#"]): ("🟢" if r["상태"] == "진행 중" else "⏸") for _, r in wo.iterrows() if r["할일#"]}
+
+
+def _table(df, t, key, marks):
+    """한 줄 = 할 일 1건. 행을 누르면 아래에 작업 버튼이 나옴. 선택된 행(Series) 반환."""
+    if df.empty:
+        return None
+    v = pd.DataFrame({
+        " ": df["번호"].map(lambda n: marks.get(str(n), "")),
+        "#": df["번호"].astype(str),
+        "할 일": df["할 일"],
+        "마감": df["마감일"].map(lambda d: _due_txt(d, t)),
+        "상태": df["상태"],
+        "구역": df["구역·설비 ID"].fillna(""),
+    })
+    ev = st.dataframe(v, hide_index=True, width="stretch", key=key,
+                      on_select="rerun", selection_mode="single-row",
+                      height=min(38 + 35 * len(v), 420),
+                      column_config={" ": st.column_config.TextColumn(width=30),
+                                     "#": st.column_config.TextColumn(width=45),
+                                     "할 일": st.column_config.TextColumn(width="large"),
+                                     "마감": st.column_config.TextColumn(width=90),
+                                     "상태": st.column_config.TextColumn(width=70),
+                                     "구역": st.column_config.TextColumn(width=70)})
+    rows = ev.selection.rows if ev and ev.selection else []
+    if not rows or rows[0] >= len(df):
+        return None
+    return df.iloc[rows[0]]
+
+
+def _action_panel(r, t, me, kind):
+    with st.container(border=True):
+        meta = [x for x in (r["긴급도"], _due_txt(r["마감일"], t), r["상태"], r["구역·설비 ID"]) if x]
+        st.markdown(f"**#{r['번호']} {r['할 일']}**  \n" + " · ".join(meta))
+        if kind == "mine":
+            _mine_actions(r, me)
+        else:
+            if st.button("✋ 내가 맡기", key=f"c_{r['_row']}", width="stretch", type="primary"):
+                ok, msg = set_assignee(int(r["_row"]), me, "담당 맡음", me, r["비고"], number=r["번호"])
+                st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
+                st.rerun()
+
+
 def show():
     st.title("🗓 오늘")
     if not _check_pin():
@@ -156,23 +205,29 @@ def show():
                     st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
                     st.rerun()
 
+    marks = _wo_marks()
     st.subheader(f"👤 내 할 일 ({len(mine_now)})")
     if mine_now.empty:
         st.caption("3일 내 할 일 없음")
-    for _, r in mine_now.head(30).iterrows():
-        _row(r, t, me, "mine")
+    else:
+        st.caption("줄을 누르면 시작·완료 버튼이 나옵니다 · 🟢 작업 중 · ⏸ 일시정지")
+        sel = _table(mine_now.head(30), t, "tbl_mine", marks)
+        if sel is not None:
+            _action_panel(sel, t, me, "mine")
     rest = len(mine) - len(mine_now)
     if rest > 0:
         with st.expander(f"이후 예정 {rest}건"):
-            v = mine[~mine.index.isin(mine_now.index)][["번호", "할 일", "마감일", "상태"]]
-            v["마감일"] = v["마감일"].map(lambda d: d.strftime("%Y-%m-%d") if d else "—")
-            st.dataframe(v, width="stretch", hide_index=True)
+            sel = _table(mine[~mine.index.isin(mine_now.index)], t, "tbl_later", marks)
+            if sel is not None:
+                _action_panel(sel, t, me, "mine")
 
-    st.subheader(f"👥 팀 공용 — 먼저 맡는 사람 ({len(pool)})")
-    if pool.empty:
-        st.caption("없음")
-    for _, r in pool.head(30).iterrows():
-        _row(r, t, me, "pool")
+    with st.expander(f"👥 팀 공용 — 먼저 맡는 사람 ({len(pool)})", expanded=False):
+        if pool.empty:
+            st.caption("없음")
+        else:
+            sel = _table(pool.head(30), t, "tbl_pool", marks)
+            if sel is not None:
+                _action_panel(sel, t, me, "pool")
 
     _my_record(df, me, t)
 
