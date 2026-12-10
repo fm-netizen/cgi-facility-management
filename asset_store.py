@@ -35,7 +35,7 @@ EQUIP_EDIT_LAST_COL = "J"     # A~J는 입력, K~M은 수식(쓰지 않음)
 
 
 def now_str() -> str:
-    return datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
+    return datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _ss():
@@ -104,9 +104,16 @@ def add_status(kind, asset_id, status, note="", author="", temp="", humidity="",
         ss = _ss()
         if ss is None:
             return False, "Sheets 미연결"
+        # 중복 저장 방지: 같은 내용을 15초 안에 다시 누르면 저장하지 않음(더블 클릭·재전송 대비)
+        import time
+        sig = (kind, asset_id, status, note.strip(), author.strip(), str(ref))
+        last = st.session_state.get("_last_status")
+        if last and last[0] == sig and time.time() - last[1] < 15:
+            return True, f"{asset_id} 이미 기록됨 (중복 저장 방지)"
         row = [now_str(), kind, asset_id, status, temp, humidity, note.strip(), author.strip(), ref]
         ss.worksheet(SHEET_LOG).append_row(row, value_input_option="USER_ENTERED",
                                            table_range="A1:I1")
+        st.session_state["_last_status"] = (sig, time.time())
         load_assets.clear()
         load_history.clear()
         return True, f"{asset_id} 상태 기록 완료"

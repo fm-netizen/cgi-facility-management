@@ -125,12 +125,31 @@ def add_todo(group, task, category, priority, due, status, note, author,
         return False, f"저장 실패: {e}"
 
 
-def update_status(sheet_row, new_status, note, author, current_note=""):
+def _locate(ws, sheet_row, number):
+    """쓰기 직전에 A열(#번호)을 다시 읽어 실제 행을 찾는다.
+    시트가 정렬되어 행 위치가 바뀌어도 다른 할 일에 잘못 쓰지 않게 하기 위함."""
+    if not number:
+        return sheet_row
+    number = str(number).strip()
+    col = ws.col_values(1)
+    if 0 < sheet_row <= len(col) and col[sheet_row - 1].strip() == number:
+        return sheet_row
+    for i, v in enumerate(col[FIRST_DATA_ROW - 1:], start=FIRST_DATA_ROW):
+        if v.strip() == number:
+            return i
+    return None
+
+
+def update_status(sheet_row, new_status, note, author, current_note="", number=None):
     """상태 변경. 완료 시 완료일 자동 입력, 메모는 비고에 덧붙임."""
     try:
         ws = _worksheet()
         if ws is None:
             return False, "Sheets 미연결"
+        sheet_row = _locate(ws, sheet_row, number)
+        if sheet_row is None:
+            load_todos.clear()
+            return False, f"#{number}을(를) 찾지 못했습니다 — 새로고침 후 다시 시도하세요"
         t = today()
         done = _fmt(t) if new_status == "완료" else ""
         ws.update(range_name=f"H{sheet_row}:I{sheet_row}", values=[[done, new_status]],
@@ -146,12 +165,16 @@ def update_status(sheet_row, new_status, note, author, current_note=""):
         return False, f"저장 실패: {e}"
 
 
-def set_assignee(sheet_row, name, note="", author="", current_note=""):
+def set_assignee(sheet_row, name, note="", author="", current_note="", number=None):
     """담당자 지정/변경 (P열). 메모는 비고에 덧붙임."""
     try:
         ws = _worksheet()
         if ws is None:
             return False, "Sheets 미연결"
+        sheet_row = _locate(ws, sheet_row, number)
+        if sheet_row is None:
+            load_todos.clear()
+            return False, f"#{number}을(를) 찾지 못했습니다 — 새로고침 후 다시 시도하세요"
         ws.update(range_name=f"P{sheet_row}", values=[[name]], value_input_option="USER_ENTERED")
         if note.strip():
             t = today()

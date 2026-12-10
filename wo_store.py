@@ -304,7 +304,8 @@ def start_work(wo_no, worker):
         todo = _todo_row(w["할일#"])
         if todo is not None and todo["상태"] in ("진행 전", "보류"):
             from todo_store import update_status
-            update_status(int(todo["_row"]), "진행 중", f"{wo_no} 작업 시작", worker, todo["비고"])
+            update_status(int(todo["_row"]), "진행 중", f"{wo_no} 작업 시작", worker, todo["비고"],
+                          number=todo["번호"])
         clear_cache()
         msgs.insert(0, f"▶ {wo_no} 시작 {t:%H:%M}")
         return True, " · ".join(msgs)
@@ -391,7 +392,7 @@ def complete_work(wo_no, worker, *, at=None, workers=None, deduct_min=0,
         if todo is not None and todo["상태"] != "완료":
             from todo_store import update_status
             update_status(int(todo["_row"]), "완료", f"{wo_no} 완료({', '.join(names)})",
-                          worker, todo["비고"])
+                          worker, todo["비고"], number=todo["번호"])
         clear_cache()
         return True, f"■ {wo_no} 완료 보고 저장" + (" — ⚠ 확인 필요 표시됨" if flags else "")
     except Exception as e:
