@@ -52,16 +52,31 @@ def _open_wo(todo_no):
     return (hit.iloc[-1] if not hit.empty else None), d
 
 
+def _actor():
+    """실제로 로그인해 버튼을 누르는 사람 (팀장이 다른 사람 화면을 보는 중이어도 팀장)."""
+    from user_ctx import login_user
+    return login_user()
+
+
+def _names():
+    w = workers()
+    return w["이름"].tolist() if w is not None else []
+
+
 def _mine_actions(r, me):
-    """WO가 있으면 작업 티켓 카드(시작·일시정지·완료 보고), 없으면 ▶ 시작 / ✅ 바로 완료."""
+    """WO가 있으면 작업 티켓 카드, 없으면 ▶ 시작 / ✅ 완료(실제 작업자 기록)."""
+    actor = _actor() or me
     w, d = _open_wo(r["번호"])
     if w is not None:
         wop._wo_card(w, d, me, False)
         return
-    c1, c2, c3 = st.columns([2, 1, 1])
-    note = c1.text_input("메모", key=f"n_{r['_row']}", label_visibility="collapsed",
-                         placeholder="완료 메모 (선택)")
-    if c2.button("▶ 시작", key=f"s_{r['_row']}", width="stretch",
+    names = _names() or [me]
+    k = r["번호"]
+    who = st.multiselect("실제 작업자", names, default=[me] if me in names else [], key=f"w_{k}",
+                         help="담당자와 다른 사람이 처리했으면 실제로 한 사람을 고르세요.")
+    note = st.text_input("메모", key=f"n_{k}", label_visibility="collapsed", placeholder="완료 메모 (선택)")
+    c2, c3 = st.columns(2)
+    if c2.button("▶ 시작", key=f"s_{k}", width="stretch",
                  help="작업 시간을 기록합니다 (작업 티켓 자동 발행)"):
         ok, msg = ws.issue_wo({"할일#": r["번호"], "작업유형": "정기점검(PM)" if r["정기 ID"] else "수리",
                                "구역": "기타", "설비·위치": r["구역·설비 ID"], "작업내용": r["할 일"],
@@ -71,8 +86,34 @@ def _mine_actions(r, me):
             ok, msg = ws.start_work(msg.split()[0], me)
         st.session_state.today_flash = (ok, msg)
         st.rerun()
-    if c3.button("✅ 완료", key=f"d_{r['_row']}", width="stretch", type="primary"):
-        ok, msg = update_status(int(r["_row"]), "완료", note, me, r["비고"], number=r["번호"])
+    if c3.button("✅ 완료", key=f"d_{k}", width="stretch", type="primary"):
+        if not who:
+            st.error("실제 작업자를 1명 이상 고르세요.")
+            return
+        text = f"완료 — 작업자: {', '.join(who)}" + (f" / {note.strip()}" if note.strip() else "")
+        if actor != me:
+            text += " (팀장 대리 입력)"
+        ok, msg = update_status(int(r["_row"]), "완료", text, actor, r["비고"], number=r["번호"])
+        st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
+        st.session_state.pop("tbl_mine_pick", None)
+        st.rerun()
+
+
+def _assign_box(r, actor):
+    """팀장 전용 — 담당자 지정·변경 (공용 일 배정, 재배정)."""
+    names = _names()
+    cur = [x.strip() for x in str(r["담당자"] or "").replace("/", ",").split(",") if x.strip() in names]
+    a1, a2 = st.columns([3, 1])
+    who = a1.multiselect("👷 담당자 지정 (팀장)", names, default=cur, key=f"as_{r['번호']}")
+    if a2.button("배정", key=f"asb_{r['번호']}", width="stretch") and who and who != cur:
+        before = ", ".join(cur) or "공용"
+        ok, msg = set_assignee(int(r["_row"]), ", ".join(who),
+                               f"팀장 배정 {before} → {', '.join(who)}", actor, r["비고"], number=r["번호"])
+        try:
+            import notify
+            notify.slack_team(f"📌 #{r['번호']} {r['할 일']} → {', '.join(who)} 배정 (by {actor})")
+        except Exception:
+            pass
         st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
         st.rerun()
 
@@ -125,22 +166,43 @@ def _table(df, t, key, marks):
     rows = list(sel.rows) if sel and sel.get("rows") else []
     if not rows and sel and sel.get("cells"):          # 칸(셀)만 눌러도 그 줄로 인식
         rows = [sel.cells[0][0]]
-    if not rows or rows[0] >= len(df):
+    pk = f"{key}_pick"
+    if rows and rows[0] < len(df):
+        st.session_state[pk] = str(df.iloc[rows[0]]["번호"])
+    num = st.session_state.get(pk)                       # 선택이 풀려도(다른 곳 클릭) 패널 유지
+    hit = df[df["번호"].astype(str) == num] if num else df.iloc[0:0]
+    if hit.empty:
+        st.session_state.pop(pk, None)
         return None
-    return df.iloc[rows[0]]
+    return hit.iloc[0]
 
 
-def _action_panel(r, t, me, kind):
+def _close(key):
+    st.session_state.pop(f"{key}_pick", None)
+    st.session_state.pop(key, None)
+
+
+def _action_panel(r, t, me, kind, key):
+    from user_ctx import login_role
+    actor = _actor() or me
     with st.container(border=True):
-        meta = [x for x in (r["긴급도"], _due_txt(r["마감일"], t), r["상태"], r["구역·설비 ID"]) if x]
-        st.markdown(f"**#{r['번호']} {r['할 일']}**  \n" + " · ".join(meta))
+        h1, h2 = st.columns([6, 1])
+        meta = [x for x in (r["긴급도"], _due_txt(r["마감일"], t), r["상태"], r["구역·설비 ID"],
+                            ("담당 " + r["담당자"]) if r["담당자"] else "") if x]
+        h1.markdown(f"**#{r['번호']} {r['할 일']}**  \n" + " · ".join(meta))
+        h2.button("✖ 닫기", key=f"x_{key}", on_click=_close, args=(key,), width="stretch")
         if kind == "mine":
             _mine_actions(r, me)
         else:
-            if st.button("✋ 내가 맡기", key=f"c_{r['_row']}", width="stretch", type="primary"):
-                ok, msg = set_assignee(int(r["_row"]), me, "담당 맡음", me, r["비고"], number=r["번호"])
+            label = "✋ 내가 맡기" if actor == me else f"✋ {me}에게 맡기기 (팀장 대리)"
+            if st.button(label, key=f"c_{r['번호']}", width="stretch", type="primary"):
+                note = "담당 맡음" if actor == me else f"담당 지정 → {me} (팀장 대리)"
+                ok, msg = set_assignee(int(r["_row"]), me, note, actor, r["비고"], number=r["번호"])
                 st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
+                _close(key)
                 st.rerun()
+        if is_manager(login_role()):
+            _assign_box(r, actor)
 
 
 def show():
@@ -214,13 +276,13 @@ def show():
         st.caption("줄(아무 칸)을 누르면 아래에 시작·완료 버튼이 나옵니다 · 🟢 작업 중 · ⏸ 일시정지")
         sel = _table(mine_now.head(30), t, "tbl_mine", marks)
         if sel is not None:
-            _action_panel(sel, t, me, "mine")
+            _action_panel(sel, t, me, "mine", "tbl_mine")
     rest = len(mine) - len(mine_now)
     if rest > 0:
         with st.expander(f"이후 예정 {rest}건"):
             sel = _table(mine[~mine.index.isin(mine_now.index)], t, "tbl_later", marks)
             if sel is not None:
-                _action_panel(sel, t, me, "mine")
+                _action_panel(sel, t, me, "mine", "tbl_later")
 
     with st.expander(f"👥 팀 공용 — 먼저 맡는 사람 ({len(pool)})", expanded=False):
         if pool.empty:
@@ -228,14 +290,19 @@ def show():
         else:
             sel = _table(pool.head(30), t, "tbl_pool", marks)
             if sel is not None:
-                _action_panel(sel, t, me, "pool")
+                _action_panel(sel, t, me, "pool", "tbl_pool")
 
     _my_record(df, me, t)
 
 
 def _by_me(df, me):
+    """완료 건 중 내가 한 일: 실제 작업자로 기록됐거나, (작업자 기록이 없을 때) 담당자·비고 작성자."""
+    import re
     note = df["비고"].fillna("")
-    return _mine(df, me) | note.str.contains(f" {me}:", regex=False) | note.str.startswith(f"{me}:")
+    worker = note.str.contains(rf"작업자: [^/]*{re.escape(me)}", regex=True)
+    has_worker = note.str.contains("작업자:", regex=False)
+    old = _mine(df, me) | note.str.contains(f" {me}:", regex=False) | note.str.startswith(f"{me}:")
+    return worker | (~has_worker & old)
 
 
 def _my_record(df, me, t):
