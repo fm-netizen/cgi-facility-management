@@ -252,7 +252,7 @@ def _my_record(df, me, t):
     d = ws.load_all()
     if d is not None and not d["log"].empty:
         log = d["log"]
-        log = log[(log["기록자"] == me) & log["시작"].map(lambda x: x is not None and x.date() >= since)]
+        log = log[(log["기록자"] == me) & log["시작"].map(lambda x: pd.notna(x) and x.date() >= since)]
         if not log.empty:
             wo = d["wo"].set_index("WO번호")
             segs = pd.DataFrame({
@@ -260,8 +260,8 @@ def _my_record(df, me, t):
                 "할 일": log["WO번호"].map(lambda n: (f"#{wo.at[n, '할일#']} " if n in wo.index and wo.at[n, "할일#"] else "")
                                          + (wo.at[n, "작업내용"] if n in wo.index else n)),
                 "시작": log["시작"].map(lambda x: f"{x:%H:%M}"),
-                "종료": log["종료"].map(lambda x: f"{x:%H:%M}" if x is not None else "진행 중"),
-                "시간(h)": pd.to_numeric(log["시간(h)"], errors="coerce").fillna(0).round(2),
+                "종료": log["종료"].map(lambda x: f"{x:%H:%M}" if pd.notna(x) else "진행 중"),
+                "시간(h)": pd.to_numeric(log["시간(h)"], errors="coerce").fillna(0).round(2).astype(float),
                 "_k": log["시작"],
             }).sort_values("_k", ascending=False).drop(columns="_k")
 
