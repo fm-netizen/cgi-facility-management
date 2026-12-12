@@ -543,3 +543,57 @@ def add_segment(wo_no, worker, day, start, end, note=""):
         return True, msg + (" · ⚠ " + " / ".join(warns) if warns else "")
     except Exception as ex:
         return False, f"저장 실패: {ex}"
+
+
+def add_time_to_todo(todo_no, title, worker, day, start, end, note=""):
+    """완료된 할 일에 작업 시간을 사후 추가. 작업 티켓이 없으면 완료 상태로 새로 만든다."""
+    d = load_all()
+    if d is None:
+        return False, "Sheets 미연결"
+    hit = d["wo"][d["wo"]["할일#"] == str(todo_no)]
+    created = hit.empty
+    if created:
+        ok, msg = issue_wo({"할일#": todo_no, "작업유형": "수리", "구역": "기타", "설비·위치": "",
+                            "작업내용": title, "우선순위": "보통", "배정구분": "기술",
+                            "책임자": worker, "예정일": None}, worker, also_todo=False)
+        if not ok:
+            return ok, msg
+        wo_no = msg.split()[0]
+    else:
+        wo_no = hit.iloc[-1]["WO번호"]
+    ok, msg = add_segment(wo_no, worker, day, start, end, note)
+    if ok and created:
+        d = load_all()
+        w = _wo_row(d, wo_no)
+        seg_end = d["log"][d["log"]["WO번호"] == wo_no]["종료"].max()
+        r = w["_row"]
+        _write(_ss().worksheet(SHEET_WO), [
+            (f"L{r}", [["완료"]]), (f"N{r}", [[fmt_dt(seg_end)]]),
+            (f"Q{r}", [[worker]]), (f"Z{r}", [["완료 후 작업 시간 사후 입력"]])])
+        clear_cache()
+    return ok, msg
+
+
+def edit_segment(log_id, start, end, note=None):
+    """작업 로그 1줄의 시작·종료(·내용) 수정."""
+    try:
+        d = load_all()
+        ss = _ss()
+        if d is None or ss is None:
+            return False, "Sheets 미연결"
+        if not start < end <= now():
+            return False, "종료는 시작 이후, 지금 이전이어야 합니다."
+        ws_log = ss.worksheet(SHEET_LOG)
+        ids = ws_log.col_values(1)
+        if log_id not in ids:
+            clear_cache()
+            return False, "기록 위치가 바뀌었습니다. 새로고침 후 다시 시도하세요."
+        row = ids.index(log_id) + 1
+        ups = [(f"D{row}:E{row}", [[fmt_dt(start), fmt_dt(end)]]), (f"G{row}", [["수정"]])]
+        if note is not None:
+            ups.append((f"H{row}", [[note]]))
+        _write(ws_log, ups)
+        clear_cache()
+        return True, f"⏱ {start:%m/%d %H:%M}–{end:%H:%M} 수정 저장"
+    except Exception as ex:
+        return False, f"수정 실패: {ex}"

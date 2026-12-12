@@ -1,11 +1,11 @@
 """🗓 오늘 — 내 할 일 + 팀 공용 + 긴급. 팀장은 배정·팀 현황 추가."""
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 
 import pandas as pd
 import streamlit as st
 
 from pages_content.field_input import _check_pin
-from todo_store import load_todos, set_assignee, today
+from todo_store import add_note, load_todos, set_assignee, today
 from user_ctx import current_user, is_manager, workers
 import wo_store as ws
 
@@ -466,6 +466,7 @@ def _my_record(df, me, t):
                 "시간(h)": pd.to_numeric(log["시간(h)"], errors="coerce").fillna(0).round(2).astype(float),
                 "_k": log["시작"],
                 "_no": log["WO번호"].map(lambda n: str(wo.at[n, "할일#"]) if n in wo.index else ""),
+                "_id": log["로그ID"],
             })
 
     hrs = float(segs["시간(h)"].sum()) if not segs.empty else 0.0
@@ -476,22 +477,112 @@ def _my_record(df, me, t):
         h = float(mine["시간(h)"].sum()) if not mine.empty else 0.0
         rows.append({"_k": pd.Timestamp(r["완료일"]) + pd.Timedelta(hours=23, minutes=59),
                      "날짜": f"{r['완료일']:%m/%d}", "구분": "✅",
-                     "내용": f"#{r['번호']} {r['할 일']}", "시간": f"{h:.1f}h" if h else ""})
+                     "내용": f"#{r['번호']} {r['할 일']}", "시간": f"{h:.1f}h" if h else "",
+                     "_pick": f"T:{r['번호']}"})
         if not mine.empty:
             segs = segs.drop(mine.index)
     if not segs.empty:
         for _, r in segs.iterrows():
             rows.append({"_k": r["_k"], "날짜": r["날짜"], "구분": "⏱",
-                         "내용": r["할 일"], "시간": f"{r['시작']}–{r['종료']} {r['시간(h)']:.1f}h"})
+                         "내용": r["할 일"], "시간": f"{r['시작']}–{r['종료']} {r['시간(h)']:.1f}h",
+                         "_pick": f"L:{r['_id']}"})
     if not rows:
         st.caption("기록 없음")
         return
-    v = pd.DataFrame(rows).sort_values("_k", ascending=False).drop(columns="_k")
-    st.dataframe(v, width="stretch", hide_index=True, height=38 + 35 * min(len(v), 15),
-                 column_config={"날짜": st.column_config.TextColumn(width=46),
-                                "구분": st.column_config.TextColumn(width=40),
-                                "내용": st.column_config.TextColumn(width=190),
-                                "시간": st.column_config.TextColumn(width=120)})
+    v = pd.DataFrame(rows).sort_values("_k", ascending=False).drop(columns="_k").reset_index(drop=True)
+    st.caption("줄을 누르면 시간 추가·수정, 메모 추가를 할 수 있습니다.")
+    ev = st.dataframe(v, width="stretch", hide_index=True, height=38 + 35 * min(len(v), 15),
+                      key=f"rec_tbl_{st.session_state.get('rec_n', 0)}", on_select="rerun",
+                      selection_mode=["single-row", "single-cell"],
+                      column_order=["날짜", "구분", "내용", "시간"],
+                      column_config={"날짜": st.column_config.TextColumn(width=46),
+                                     "구분": st.column_config.TextColumn(width=40),
+                                     "내용": st.column_config.TextColumn(width=190),
+                                     "시간": st.column_config.TextColumn(width=120)})
+    sel = ev.selection if ev else None
+    idx = list(sel.rows) if sel and sel.get("rows") else []
+    if not idx and sel and sel.get("cells"):
+        idx = [sel.cells[0][0]]
+    if idx and idx[0] < len(v):
+        st.session_state["rec_pick"] = v.iloc[idx[0]]["_pick"]
+    pick = st.session_state.get("rec_pick")
+    if pick and pick in set(v["_pick"]):
+        _record_editor(pick, df, d, me)
+
+
+def _todo_segments(d, todo_no, me):
+    if d is None or d["log"].empty:
+        return pd.DataFrame()
+    nos = set(d["wo"][d["wo"]["할일#"] == str(todo_no)]["WO번호"])
+    g = d["log"][d["log"]["WO번호"].isin(nos) & (d["log"]["기록자"] == me)]
+    return g.sort_values("시작")
+
+
+def _saved(ok, msg):
+    st.session_state.today_flash = (ok, msg)
+    if ok:
+        st.session_state.rec_n = st.session_state.get("rec_n", 0) + 1
+        st.session_state.pop("rec_pick", None)
+    st.rerun()
+
+
+def _record_editor(pick, df, d, me):
+    kind, key = pick.split(":", 1)
+    t = today()
+    if kind == "T":
+        hit = df[df["번호"].astype(str) == key]
+        if hit.empty:
+            return
+        r = hit.iloc[0]
+        with st.container(border=True):
+            st.markdown(f"**#{r['번호']} {r['할 일']}**")
+            with st.form(f"rec_time_{key}"):
+                st.markdown("**⏱ 작업 시간 추가**")
+                day = st.date_input("날짜", value=min(r["완료일"] or t, t), max_value=t, key=f"rd_{key}")
+                c1, c2 = st.columns(2)
+                s_t = c1.time_input("시작", value=time(9, 0), step=300, key=f"rs_{key}")
+                e_t = c2.time_input("종료", value=time(10, 0), step=300, key=f"re_{key}")
+                note = st.text_input("내용 (선택)", key=f"rn_{key}")
+                if st.form_submit_button("⏱ 시간 저장", type="primary", width="stretch"):
+                    _saved(*ws.add_time_to_todo(r["번호"], r["할 일"], me, day, s_t, e_t, note.strip()))
+            mine = _todo_segments(d, key, me)
+            if not mine.empty:
+                opts = {f"{g['시작']:%m/%d %H:%M}–{g['종료']:%H:%M} ({float(g['시간(h)'] or 0):.1f}h)"
+                        if pd.notna(g["종료"]) else f"{g['시작']:%m/%d %H:%M}– 진행 중": g["로그ID"]
+                        for _, g in mine.iterrows()}
+                pick_seg = st.selectbox("기존 작업 시간 수정", ["— 선택 —"] + list(opts), key=f"rseg_{key}")
+                if pick_seg in opts:
+                    _seg_form(mine[mine["로그ID"] == opts[pick_seg]].iloc[0], t)
+            with st.form(f"rec_note_{key}"):
+                memo = st.text_input("📝 메모 추가 (비고에 덧붙임)", key=f"rm_{key}")
+                if st.form_submit_button("📝 메모 저장", width="stretch"):
+                    if not memo.strip():
+                        st.error("메모 내용을 입력하세요.")
+                    else:
+                        _saved(*add_note(int(r["_row"]), r["번호"], me, memo, r["비고"]))
+        return
+    log = d["log"][d["log"]["로그ID"] == key] if d is not None else None
+    if log is None or log.empty:
+        return
+    with st.container(border=True):
+        _seg_form(log.iloc[0], t)
+
+
+def _seg_form(g, t):
+    key = g["로그ID"]
+    with st.form(f"rec_seg_{key}"):
+        st.markdown(f"**⏱ 작업 시간 수정** — {g['WO번호']}")
+        day = st.date_input("날짜", value=g["시작"].date(), max_value=t, key=f"gd_{key}")
+        c1, c2 = st.columns(2)
+        s_t = c1.time_input("시작", value=g["시작"].time(), step=300, key=f"gs_{key}")
+        end0 = g["종료"] if pd.notna(g["종료"]) else ws.now()
+        e_t = c2.time_input("종료", value=end0.time(), step=300, key=f"ge_{key}")
+        note = st.text_input("내용", value=g["비고"] or "", key=f"gn_{key}")
+        if st.form_submit_button("💾 수정 저장", type="primary", width="stretch"):
+            s_dt, e_dt = datetime.combine(day, s_t), datetime.combine(day, e_t)
+            if e_dt < s_dt:
+                e_dt += timedelta(days=1)
+            _saved(*ws.edit_segment(key, s_dt, e_dt, note.strip()))
 
 
 def team_status():

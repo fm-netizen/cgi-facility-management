@@ -231,3 +231,23 @@ def set_assignee(sheet_row, name, note="", author="", current_note="", number=No
         return True, f"담당: {name}"
     except Exception as e:
         return False, f"저장 실패: {e}"
+
+
+def add_note(sheet_row, number, author, note, current_note=""):
+    """비고에 '월/일 작성자: 내용'을 덧붙인다 (상태·완료일은 건드리지 않음)."""
+    try:
+        ws = _worksheet()
+        if ws is None:
+            return False, "Sheets 미연결"
+        sheet_row = _locate(ws, sheet_row, number)
+        if sheet_row is None:
+            load_todos.clear()
+            return False, f"#{number}을(를) 찾지 못했습니다 — 새로고침 후 다시 시도하세요"
+        t = today()
+        tag = f"{t.month}/{t.day} {author}: " if author else f"{t.month}/{t.day}: "
+        merged = f"{current_note} / {tag}{note.strip()}" if current_note else f"{tag}{note.strip()}"
+        ws.update(range_name=f"K{sheet_row}", values=[[merged]], value_input_option="USER_ENTERED")
+        load_todos.clear()
+        return True, "메모 추가 완료"
+    except Exception as e:
+        return False, f"저장 실패: {e}"
