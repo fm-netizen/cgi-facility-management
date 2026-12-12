@@ -81,7 +81,7 @@ def _wo_marks():
     return {str(r["할일#"]): ("🟢" if r["상태"] == "진행 중" else "⏸") for _, r in wo.iterrows() if r["할일#"]}
 
 
-def _table(df, t, key, marks):
+def _table(df, t, key, marks, rows=7, owner=False):
     """한 줄 = 할 일 1건. 행을 누르면 아래에 작업 버튼이 나옴. 선택된 행(Series) 반환."""
     if df.empty:
         return None
@@ -92,14 +92,18 @@ def _table(df, t, key, marks):
         "상태": df["상태"],
         "구역": df["구역·설비 ID"].fillna(""),
     })
+    if owner:
+        v.insert(1, "담당", df["담당자"].fillna("").map(
+            lambda x: ", ".join(n.strip().split()[0] for n in x.replace("/", ",").split(",") if n.strip()) or "공용").values)
     ev = st.dataframe(v, hide_index=True, width="stretch", key=key,
                       on_select="rerun", selection_mode=["single-row", "single-cell"],
-                      height=min(38 + 35 * len(v), 420),
+                      height=38 + 35 * min(len(v), rows),
                       column_config={"#": st.column_config.TextColumn(width="small"),
-                                     "할 일": st.column_config.TextColumn(width="large"),
+                                     "할 일": st.column_config.TextColumn(width=170),
                                      "마감": st.column_config.TextColumn(width=90),
                                      "상태": st.column_config.TextColumn(width=70),
-                                     "구역": st.column_config.TextColumn(width=70)})
+                                     "구역": st.column_config.TextColumn(width=70),
+                                     "담당": st.column_config.TextColumn(width=60)})
     sel = ev.selection if ev else None
     rows = list(sel.rows) if sel and sel.get("rows") else []
     if not rows and sel and sel.get("cells"):          # 칸(셀)만 눌러도 그 줄로 인식
@@ -237,13 +241,13 @@ def show():
         st.caption("3일 내 할 일 없음")
     else:
         st.caption("줄(아무 칸)을 누르면 작업 화면이 열립니다 · 🟢 작업 중 · ⏸ 일시정지")
-        sel = _table(mine_now.head(30), t, "tbl_mine", marks)
+        sel = _table(mine_now, t, "tbl_mine", marks, rows=7)
         if sel is not None:
             _enter(sel, me, "tbl_mine")
     rest = len(mine) - len(mine_now)
     if rest > 0:
         with st.expander(f"이후 예정 {rest}건"):
-            sel = _table(mine[~mine.index.isin(mine_now.index)], t, "tbl_later", marks)
+            sel = _table(mine[~mine.index.isin(mine_now.index)], t, "tbl_later", marks, rows=5)
             if sel is not None:
                 _enter(sel, me, "tbl_later")
 
@@ -251,7 +255,7 @@ def show():
         if pool.empty:
             st.caption("없음")
         else:
-            sel = _table(pool.head(30), t, "tbl_pool", marks)
+            sel = _table(pool, t, "tbl_pool", marks, rows=5)
             if sel is not None:
                 _pool_panel(sel, t, me, "tbl_pool")
 
@@ -281,24 +285,30 @@ def _team_search(open_df, me, role, t):
     """🔎 다른 사람 담당 일을 내가 처리했을 때 — 찾아서 완료 + 실제 작업자 기록."""
     from todo_store import update_status
     from user_ctx import login_role
-    with st.expander("🔎 팀 전체 할 일 찾기 — 다른 사람 일을 대신 처리했을 때"):
-        q = st.text_input("검색", key="ts_q", placeholder="#번호, 내용, 구역 ID (예: 222, 누수, LBY)")
-        if not q.strip():
-            st.caption("검색어를 입력하세요.")
-            return
+    with st.expander("👥 팀 전체 할 일 — 다른 사람 일을 대신 처리했을 때", expanded=False):
+        c1, c2 = st.columns([1, 2])
+        span = c1.segmented_control("기간", ["3일", "7일", "전체"], default="3일", key="ts_span",
+                                    label_visibility="collapsed") or "3일"
+        q = c2.text_input("검색", key="ts_q", label_visibility="collapsed",
+                          placeholder="🔍 #번호·내용·구역·담당자")
         others = _visible(open_df[~_mine(open_df, me)], login_role())
-        k = q.strip().lstrip("#").lower()
-        hay = (others["번호"].astype(str) + " " + others["할 일"] + " " + others["구역·설비 ID"].fillna("")
-               + " " + others["담당자"].fillna("")).str.lower()
-        hit = others[(others["번호"].astype(str) == k) | hay.str.contains(k, regex=False)].head(20)
-        if hit.empty:
-            st.caption("찾는 할 일이 없습니다.")
+        if span != "전체":
+            end = t + timedelta(days=2 if span == "3일" else 6)
+            others = others[others["마감일"].map(lambda d: d is not None and d <= end)
+                            | (others["상태"] == "진행 중")]
+        if q.strip():
+            k = q.strip().lstrip("#").lower()
+            hay = (others["번호"].astype(str) + " " + others["할 일"] + " " + others["구역·설비 ID"].fillna("")
+                   + " " + others["담당자"].fillna("")).str.lower()
+            others = others[(others["번호"].astype(str) == k) | hay.str.contains(k, regex=False)]
+        others = _sort_mine(others, t)
+        st.caption(f"{len(others)}건 · 줄을 누르면 처리 완료 입력이 나옵니다 (지연 건 포함)")
+        if others.empty:
+            st.caption("해당 기간 할 일 없음")
             return
-        opts = [f"#{r['번호']} {r['할 일']} — 담당 {r['담당자'] or '공용'}" for _, r in hit.iterrows()]
-        pick = st.selectbox("할 일", opts, index=None, placeholder="— 선택 —", key="ts_pick")
-        if not pick:
+        r = _table(others, t, "tbl_team", {}, rows=5, owner=True)
+        if r is None:
             return
-        r = hit.iloc[opts.index(pick)]
         names = _names() or [me]
         actor = _actor() or me
         with st.form(f"ts_form_{r['번호']}"):
@@ -321,8 +331,7 @@ def _team_search(open_df, me, role, t):
                     except Exception:
                         pass
                 st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
-                st.session_state.pop("ts_q", None)
-                st.session_state.pop("ts_pick", None)
+                _close("tbl_team")
                 st.rerun()
 
 
@@ -338,9 +347,12 @@ def _by_me(df, me):
 
 def _my_record(df, me, t):
     """✅ 내가 한 일 — 완료한 할 일 + 작업 시간 기록(⏱ 작업 로그)."""
-    st.subheader("✅ 내가 한 일")
-    span = st.radio("기간", ["오늘", "7일", "30일"], index=1, horizontal=True,
-                    key="rec_span", label_visibility="collapsed")
+    st.markdown("<style>.st-key-rec_head [data-testid=stHorizontalBlock]{flex-wrap:nowrap}"
+                ".st-key-rec_head [data-testid=stColumn]{min-width:0}</style>", unsafe_allow_html=True)
+    c1, c2 = st.container(key="rec_head").columns([1, 1], vertical_alignment="center")
+    c1.markdown("**✅ 내가 한 일**")
+    span = c2.segmented_control("기간", ["오늘", "7일", "30일"], default="7일", key="rec_span",
+                                label_visibility="collapsed") or "7일"
     since = t - timedelta(days={"오늘": 0, "7일": 6, "30일": 29}[span])
 
     done = df[(df["상태"] == "완료") & df["완료일"].map(lambda d: d is not None and d >= since)]
@@ -363,26 +375,28 @@ def _my_record(df, me, t):
                 "종료": log["종료"].map(lambda x: f"{x:%H:%M}" if pd.notna(x) else "진행 중"),
                 "시간(h)": pd.to_numeric(log["시간(h)"], errors="coerce").fillna(0).round(2).astype(float),
                 "_k": log["시작"],
-            }).sort_values("_k", ascending=False).drop(columns="_k")
+            })
 
     hrs = float(segs["시간(h)"].sum()) if not segs.empty else 0.0
-    c = st.columns(2)
-    c[0].metric(f"완료 ({span})", f"{len(done)}건")
-    c[1].metric(f"작업 시간 ({span})", f"{hrs:.1f}h")
-
-    if done.empty and segs.empty:
+    st.caption(f"완료 **{len(done)}건** · 작업 시간 **{hrs:.1f}h** ({span})")
+    rows = []
+    for _, r in done.iterrows():
+        rows.append({"_k": pd.Timestamp(r["완료일"]) + pd.Timedelta(hours=23, minutes=59),
+                     "날짜": f"{r['완료일']:%m/%d}", "구분": "✅ 완료",
+                     "내용": f"#{r['번호']} {r['할 일']}", "시간": ""})
+    if not segs.empty:
+        for _, r in segs.iterrows():
+            rows.append({"_k": r["_k"], "날짜": r["날짜"], "구분": "⏱ 작업",
+                         "내용": r["할 일"], "시간": f"{r['시작']}–{r['종료']} {r['시간(h)']:.1f}h"})
+    if not rows:
         st.caption("기록 없음")
         return
-    if not done.empty:
-        v = done[["완료일", "번호", "할 일"]].copy()
-        v["완료일"] = v["완료일"].map(lambda x: f"{x:%m/%d}")
-        v["번호"] = "#" + v["번호"].astype(str)
-        st.markdown("**완료한 할 일**")
-        st.dataframe(v, width="stretch", hide_index=True)
-    if not segs.empty:
-        st.markdown("**작업 시간 기록**")
-        st.dataframe(segs, width="stretch", hide_index=True)
-
+    v = pd.DataFrame(rows).sort_values("_k", ascending=False).drop(columns="_k")
+    st.dataframe(v, width="stretch", hide_index=True, height=38 + 35 * min(len(v), 5),
+                 column_config={"날짜": st.column_config.TextColumn(width=55),
+                                "구분": st.column_config.TextColumn(width=70),
+                                "내용": st.column_config.TextColumn(width=190),
+                                "시간": st.column_config.TextColumn(width=120)})
 
 
 def team_status():
