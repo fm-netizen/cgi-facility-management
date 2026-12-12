@@ -9,7 +9,7 @@ import notify
 import voice
 import wo_store as ws
 from pages_content.field_input import _check_pin
-from todo_store import add_todo, load_todos, today, GROUPS, URGENCY
+from todo_store import add_todo, load_todos, today, due_by_urgency, GROUPS, URGENCY
 from user_ctx import current_user
 
 VKEY = "rep_voice"
@@ -101,12 +101,13 @@ def show(embedded=False):
     note = f"[접수·{me}] {what.strip()}" + (f" (위치: {where})" if where else "") + \
            (f" 사진: {photo}" if photo else "")
     asset_ref = eid or zid
+    due = due_by_urgency(urgency)
     msgs = []
 
     if mine:
         status = "완료" if after else "진행 중"
         ok, msg = add_todo(group, what.strip()[:80], "시설", "높음" if urgency.startswith(("P1", "P2")) else "보통",
-                           None, status, note, "", assignee=me, urgency=urgency, asset=asset_ref,
+                           due, status, note, "", assignee=me, urgency=urgency, asset=asset_ref,
                            source="긴급 접수")
         msgs.append((ok, msg))
         todo_no = msg.split()[0].lstrip("#") if ok else ""
@@ -114,7 +115,7 @@ def show(embedded=False):
             ok2, m2 = ws.issue_wo({"할일#": todo_no, "작업유형": "긴급" if urgency.startswith("P1") else "수리",
                                    "구역": zpick.split(" · ")[-1] if zid else "기타", "설비·위치": asset_ref,
                                    "작업내용": what.strip()[:120], "우선순위": "높음", "배정구분": "기술",
-                                   "책임자": me, "예정일": None}, me, also_todo=False)
+                                   "책임자": me, "예정일": due}, me, also_todo=False)
             msgs.append((ok2, m2))
             if ok2:
                 wo_no = m2.split()[0]
@@ -124,7 +125,7 @@ def show(embedded=False):
         msgs.append((sent, notify.result_msg(sent)))
     else:
         ok, msg = add_todo(group, what.strip()[:80], "시설", "높음" if urgency.startswith(("P1", "P2")) else "보통",
-                           None, "진행 전", note + " [팀장 요청]", "", assignee="", urgency=urgency,
+                           due, "진행 전", note + " [팀장 요청]", "", assignee="", urgency=urgency,
                            asset=asset_ref, source="긴급 접수")
         msgs.append((ok, msg + " · 팀장 배정 대기"))
         sent = notify.call_lead(title, f"{what.strip()}\n📍 {where or '-'}\n접수: {me} ({msg})")

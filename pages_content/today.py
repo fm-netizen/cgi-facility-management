@@ -235,6 +235,10 @@ def show():
                     st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
                     st.rerun()
 
+    from user_ctx import login_role
+    if is_manager(login_role()):
+        _assign_editor(open_df, t)
+
     marks = _wo_marks()
     st.subheader(f"👤 내 할 일 ({len(mine_now)})")
     if mine_now.empty:
@@ -279,6 +283,81 @@ def _visible(df, role):
     by_lead = df["담당자"].fillna("").map(
         lambda s: any(x.strip() in leads for x in s.replace("/", ",").split(",")))
     return df[~by_lead & ~df["프로젝트/구분"].fillna("").str.startswith("행정")]
+
+
+def _assign_editor(open_df, t):
+    """👷 팀장 — 여러 줄을 골라 담당자·마감일을 한 번에 지정."""
+    from todo_store import set_assign_due, load_todos as _lt
+    names = _names()
+    with st.expander("👷 담당자·마감일 지정 (팀장)"):
+        span = st.segmented_control("대상", ["미배정", "7일 내", "전체"], default="미배정",
+                                    key="as_span", label_visibility="collapsed") or "미배정"
+        df = open_df
+        if span == "미배정":
+            df = df[df["담당자"].fillna("").str.strip() == ""]
+        elif span == "7일 내":
+            df = df[df["마감일"].map(lambda d: d is None or d <= t + timedelta(days=6))]
+        df = _sort_mine(df, t)
+        if df.empty:
+            st.caption("대상 없음")
+            return
+        short = lambda x: ", ".join(n.strip().split()[0] for n in str(x or "").replace("/", ",").split(",")
+                                    if n.strip()) or "공용"
+        v = pd.DataFrame({"#": df["번호"].astype(str).values,
+                          "담당": [short(x) for x in df["담당자"]],
+                          "할 일": df["할 일"].values,
+                          "마감": [_due_txt(d, t) for d in df["마감일"]]})
+        n = st.session_state.get("as_n", 0)
+        ev = st.dataframe(v, key=f"as_tbl_{span}_{n}", hide_index=True, width="stretch",
+                          on_select="rerun", selection_mode="multi-row",
+                          height=38 + 35 * min(len(v), 7),
+                          column_config={"#": st.column_config.TextColumn(width=45),
+                                         "담당": st.column_config.TextColumn(width=65),
+                                         "할 일": st.column_config.TextColumn(width=170),
+                                         "마감": st.column_config.TextColumn(width=85)})
+        rows = [i for i in (ev.selection.rows if ev and ev.selection else []) if i < len(df)]
+        st.caption(f"왼쪽 칸을 눌러 여러 건 선택 → 아래에서 담당·마감 지정 · 선택 {len(rows)}건")
+        if not rows:
+            return
+        with st.form(f"as_form_{n}"):
+            who = st.multiselect("담당 (비우면 팀 공용)", names)
+            c1, c2 = st.columns(2)
+            chg = c1.checkbox("마감일도 변경")
+            due = c2.date_input("마감일", value=t, label_visibility="collapsed")
+            if not st.form_submit_button(f"💾 {len(rows)}건 저장", type="primary", width="stretch"):
+                return
+        actor = _actor()
+        names_txt = ", ".join(who)
+        ok_n, errs = 0, []
+        for i in rows:
+            r = df.iloc[i]
+            new_due = due if chg else r["마감일"]
+            parts = []
+            if names_txt != str(r["담당자"] or "").strip():
+                parts.append(f"담당 {r['담당자'] or '공용'} → {names_txt or '공용'}")
+            if chg and new_due != r["마감일"]:
+                parts.append(f"마감 → {new_due:%m/%d}")
+            if not parts:
+                continue
+            ok, msg = set_assign_due(int(r["_row"]), r["번호"], names_txt, new_due, actor, r["비고"],
+                                     "팀장 " + ", ".join(parts))
+            if ok:
+                ok_n += 1
+            else:
+                errs.append(msg)
+        if ok_n and who:
+            try:
+                import notify
+                items = ", ".join(f"#{df.iloc[i]['번호']}" for i in rows)
+                notify.slack_team(f"📌 {items} → {names_txt} 배정" + (f" · 마감 {due:%m/%d}" if chg else "")
+                                  + f" (by {actor})")
+            except Exception:
+                pass
+        _lt.clear()
+        st.session_state.as_n = n + 1
+        st.session_state.today_flash = (not errs, f"담당·마감 {ok_n}건 저장"
+                                        + (f" · 실패: {', '.join(errs)}" if errs else ""))
+        st.rerun()
 
 
 def _team_search(open_df, me, role, t):
@@ -392,7 +471,7 @@ def _my_record(df, me, t):
         st.caption("기록 없음")
         return
     v = pd.DataFrame(rows).sort_values("_k", ascending=False).drop(columns="_k")
-    st.dataframe(v, width="stretch", hide_index=True, height=38 + 35 * min(len(v), 5),
+    st.dataframe(v, width="stretch", hide_index=True, height=38 + 35 * min(len(v), 15),
                  column_config={"날짜": st.column_config.TextColumn(width=55),
                                 "구분": st.column_config.TextColumn(width=70),
                                 "내용": st.column_config.TextColumn(width=190),

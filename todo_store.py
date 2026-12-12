@@ -88,6 +88,18 @@ def summarize(df):
     }
 
 
+def due_by_urgency(urgency, base=None):
+    """긴급도 → 마감일: P1 즉시·P2 당일 = 오늘, P3 이번 주 = 7일 후, P4 계획 = 없음."""
+    from datetime import timedelta
+    base = base or today()
+    u = (urgency or "")[:2]
+    if u in ("P1", "P2"):
+        return base
+    if u == "P3":
+        return base + timedelta(days=7)
+    return None
+
+
 def _fmt(d):
     return d.strftime("%Y-%m-%d") if d else ""
 
@@ -175,6 +187,28 @@ def update_status(sheet_row, new_status, note, author, current_note="", number=N
         return True, "상태 변경 완료"
     except Exception as e:
         return False, f"저장 실패: {e}"
+
+
+def set_assign_due(sheet_row, number, assignee, due, author, current_note="", note=""):
+    """팀장 일괄 지정: 담당자(P)·마감일(G). 변경 내용은 비고에 덧붙임."""
+    try:
+        ws = _worksheet()
+        if ws is None:
+            return False, "Sheets 미연결"
+        sheet_row = _locate(ws, sheet_row, number)
+        if sheet_row is None:
+            return False, f"#{number} 위치를 찾지 못함"
+        data = [{"range": f"P{sheet_row}", "values": [[assignee]]},
+                {"range": f"G{sheet_row}", "values": [[_fmt(due)]]}]
+        if note:
+            t = today()
+            tag = f"{t.month}/{t.day} {author}: {note}"
+            data.append({"range": f"K{sheet_row}",
+                         "values": [[f"{current_note} / {tag}" if current_note else tag]]})
+        ws.batch_update(data, value_input_option="USER_ENTERED")
+        return True, f"#{number}"
+    except Exception as e:
+        return False, f"#{number} 저장 실패: {e}"
 
 
 def set_assignee(sheet_row, name, note="", author="", current_note="", number=None):
