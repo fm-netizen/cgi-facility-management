@@ -10,6 +10,26 @@ import base64
 import streamlit as st
 
 _ENDPOINT = "https://speech.googleapis.com/v1p1beta1/speech:recognize"
+MAX_SEC = 60
+
+
+def _limit(wav: bytes):
+    """1분 넘는 녹음은 앞 1분만 남김. 반환: (wav, 길이초, 잘림여부). WAV가 아니면 그대로."""
+    import io, wave
+    try:
+        with wave.open(io.BytesIO(wav)) as w:
+            p, rate, n = w.getparams(), w.getframerate(), w.getnframes()
+            sec = n / float(rate)
+            if sec <= MAX_SEC:
+                return wav, sec, False
+            frames = w.readframes(int(rate * MAX_SEC))
+        out = io.BytesIO()
+        with wave.open(out, "wb") as o:
+            o.setparams(p)
+            o.writeframes(frames)
+        return out.getvalue(), sec, True
+    except Exception:
+        return wav, 0.0, False
 
 # 휴대폰에서 누르기 쉽게 녹음/정지 버튼 확대 (지름 64px, 아이콘 36px)
 _CSS = """
@@ -102,12 +122,15 @@ def voice_box(key: str, label: str = "🎤 말로 입력") -> str:
     tkey, hkey = f"{key}_text", f"{key}_hash"
     st.markdown(_CSS, unsafe_allow_html=True)
     n = st.session_state.get(f"{key}_n", 0)
-    audio = st.audio_input(label, key=f"{key}_audio_{n}")
+    audio = st.audio_input(f"{label} (최대 1분)", key=f"{key}_audio_{n}")
     if audio is not None:
         data = audio.getvalue()
         h = hash(data)
         if st.session_state.get(hkey) != h:
             st.session_state[hkey] = h
+            data, sec, cut = _limit(data)
+            if cut:
+                st.warning(f"🎤 녹음이 {sec:.0f}초라 앞 1분만 글로 바꿉니다. 나머지는 새로 녹음하세요.")
             with st.spinner("음성을 글로 바꾸는 중..."):
                 ok, text = transcribe(data)
             if ok:

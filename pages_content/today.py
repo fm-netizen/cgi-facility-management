@@ -255,7 +255,75 @@ def show():
             if sel is not None:
                 _pool_panel(sel, t, me, "tbl_pool")
 
+    _team_search(open_df, me, role, t)
     _my_record(df, me, t)
+
+
+TEST_TAGS = ("[테스트]", "(테스트)")
+
+
+def is_test(text) -> bool:
+    return any(t in str(text or "") for t in TEST_TAGS)
+
+
+def _visible(df, role):
+    """팀원은 팀장 담당 일·행정 일을 보지 않음 (팀장은 전체)."""
+    if is_manager(role):
+        return df
+    w = workers()
+    leads = set(w[w["역할"].map(is_manager)]["이름"]) if w is not None else set()
+    by_lead = df["담당자"].fillna("").map(
+        lambda s: any(x.strip() in leads for x in s.replace("/", ",").split(",")))
+    return df[~by_lead & ~df["프로젝트/구분"].fillna("").str.startswith("행정")]
+
+
+def _team_search(open_df, me, role, t):
+    """🔎 다른 사람 담당 일을 내가 처리했을 때 — 찾아서 완료 + 실제 작업자 기록."""
+    from todo_store import update_status
+    from user_ctx import login_role
+    with st.expander("🔎 팀 전체 할 일 찾기 — 다른 사람 일을 대신 처리했을 때"):
+        q = st.text_input("검색", key="ts_q", placeholder="#번호, 내용, 구역 ID (예: 222, 누수, LBY)")
+        if not q.strip():
+            st.caption("검색어를 입력하세요.")
+            return
+        others = _visible(open_df[~_mine(open_df, me)], login_role())
+        k = q.strip().lstrip("#").lower()
+        hay = (others["번호"].astype(str) + " " + others["할 일"] + " " + others["구역·설비 ID"].fillna("")
+               + " " + others["담당자"].fillna("")).str.lower()
+        hit = others[(others["번호"].astype(str) == k) | hay.str.contains(k, regex=False)].head(20)
+        if hit.empty:
+            st.caption("찾는 할 일이 없습니다.")
+            return
+        opts = [f"#{r['번호']} {r['할 일']} — 담당 {r['담당자'] or '공용'}" for _, r in hit.iterrows()]
+        pick = st.selectbox("할 일", opts, index=None, placeholder="— 선택 —", key="ts_pick")
+        if not pick:
+            return
+        r = hit.iloc[opts.index(pick)]
+        names = _names() or [me]
+        actor = _actor() or me
+        with st.form(f"ts_form_{r['번호']}"):
+            st.markdown(f"**#{r['번호']} {r['할 일']}**  \n담당 {r['담당자'] or '팀 공용'} · "
+                        f"{_due_txt(r['마감일'], t)} · {r['상태']}")
+            who = st.multiselect("실제 작업자", names, default=[me] if me in names else [])
+            note = st.text_input("메모 (선택)", placeholder="처리 내용")
+            if st.form_submit_button("✅ 처리 완료", type="primary", width="stretch"):
+                if not who:
+                    st.error("실제 작업자를 1명 이상 고르세요.")
+                    return
+                text = (f"완료 — 작업자: {', '.join(who)} (담당 {r['담당자'] or '공용'} 대신 처리)"
+                        + (f" / {note.strip()}" if note.strip() else ""))
+                ok, msg = update_status(int(r["_row"]), "완료", text, actor, r["비고"], number=r["번호"])
+                if ok and r["담당자"]:
+                    try:
+                        import notify
+                        notify.slack_team(f"✅ #{r['번호']} {r['할 일']} — {', '.join(who)} 처리 완료 "
+                                          f"(담당 {r['담당자']})")
+                    except Exception:
+                        pass
+                st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
+                st.session_state.pop("ts_q", None)
+                st.session_state.pop("ts_pick", None)
+                st.rerun()
 
 
 def _by_me(df, me):
@@ -276,13 +344,15 @@ def _my_record(df, me, t):
     since = t - timedelta(days={"오늘": 0, "7일": 6, "30일": 29}[span])
 
     done = df[(df["상태"] == "완료") & df["완료일"].map(lambda d: d is not None and d >= since)]
-    done = done[_by_me(done, me)].sort_values("완료일", ascending=False)
+    done = done[_by_me(done, me) & ~done["할 일"].map(is_test)].sort_values("완료일", ascending=False)
 
     segs = pd.DataFrame()
     d = ws.load_all()
     if d is not None and not d["log"].empty:
         log = d["log"]
         log = log[(log["기록자"] == me) & log["시작"].map(lambda x: pd.notna(x) and x.date() >= since)]
+        tests = set(d["wo"][d["wo"]["작업내용"].map(is_test)]["WO번호"])
+        log = log[~log["WO번호"].isin(tests)]
         if not log.empty:
             wo = d["wo"].set_index("WO번호")
             segs = pd.DataFrame({

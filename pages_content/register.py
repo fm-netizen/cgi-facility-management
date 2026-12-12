@@ -76,6 +76,15 @@ def _todo_form(me):
             ok, msg = add_todo(group, t[:120], "시설", prio, due, "완료" if after else "진행 전",
                                note, "", assignee=me if who == "나" else "",
                                asset=eid or zid, done_date=done if after else None)
+            if ok and who == "팀 공용" and not after:
+                try:
+                    import notify
+                    sent = notify.slack_team(f"👥 팀 공용 할 일 {msg.split()[0]} {t[:80]}"
+                                             + (f"\n📍 {where}" if where else "")
+                                             + (f"\n⏰ 마감 {due:%m/%d}" if due else "") + f"\n✋ 등록 {me}")
+                    msg += " · " + notify.result_msg(sent)
+                except Exception:
+                    pass
             if ok:
                 st.session_state.todo_last = (sig, time.time())
                 voice.clear("todo_voice")          # 입력란 초기화(폼 키 변경)
