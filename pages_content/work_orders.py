@@ -267,14 +267,11 @@ def show(embedded=False):
     st.session_state.me = me
     role = data["workers"].set_index("이름")["역할"].get(me, "")
 
-    key = f"stale_{ws.today()}"
-    if not st.session_state.get(key):
-        n = ws.auto_close_stale()
-        st.session_state[key] = True
-        if n:
-            st.warning(f"⚠ 어제 이전에 종료되지 않은 기록 {n}건을 퇴근 시각({ws.SHIFT_END:%H:%M})으로 "
-                       "자동 종료했습니다. 검수 때 시간을 확인하세요.")
-            data = ws.load_all()
+    n = ws.auto_close_stale()
+    if n:
+        st.warning(f"⚠ {ws.auto_stop_hours():g}시간을 넘긴 기록 {n}건을 자동 정지했습니다. "
+                   "작업한 사람이 작업 화면에서 실제 종료 시각을 입력합니다.")
+        data = ws.load_all()
 
     flash = st.session_state.pop("wo_flash", None)
     if flash:

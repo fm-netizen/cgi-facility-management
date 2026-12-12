@@ -114,12 +114,21 @@ st.sidebar.markdown(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.7.13 · 2026-12-10")
+st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.8.0 · 2026-12-12")
 
 # ── Page Router ──────────────────────────────────────────────
+# 새로고침·재접속: 주소에 작업 티켓이 남아 있으면 작업 화면으로 복귀
+if not st.session_state.get("_booted"):
+    st.session_state["_booted"] = True
+    if st.query_params.get("wo"):
+        st.session_state.page = "wo"
 page = st.session_state.page
+if page != "wo" and st.session_state.get("focus"):
+    from pages_content.focus import leave; leave()
 
-if page == "register":
+if page == "wo":
+    from pages_content import focus; focus.show()
+elif page == "register":
     from pages_content import register; register.show()
 elif page == "status":
     from pages_content import status; status.show()

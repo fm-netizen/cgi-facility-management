@@ -1,6 +1,6 @@
 """작업지시서(WO) · 작업 로그 · 자재 사용 · 디렉토리 읽기/쓰기 (CGI FM 할 일 관리표)."""
 import re
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -38,7 +38,8 @@ ASSIGN = ["기술", "행정"]
 OPEN_WO = ["발행", "진행 중", "일시정지", "보류"]
 
 LONG_RUN_HOURS = 3          # 연속 기록이 이 시간을 넘으면 경고
-SHIFT_END = time(17, 0)     # 전날 이전 미종료 구간은 이 시각으로 자동 종료
+DEFAULT_AUTO_STOP_HOURS = 8  # Secrets auto_stop_hours 로 변경 가능
+AUTO_STOP = "자동정지"
 _EPOCH = datetime(1899, 12, 30)
 
 
@@ -313,7 +314,7 @@ def start_work(wo_no, worker):
         return False, f"시작 실패: {e}"
 
 
-def pause_work(wo_no, worker, at=None, reason=""):
+def pause_work(wo_no, worker, at=None, reason="", how=None):
     try:
         d = load_all()
         ss = _ss()
@@ -322,7 +323,7 @@ def pause_work(wo_no, worker, at=None, reason=""):
         seg = open_segment(d["log"], worker, wo_no)
         if seg is None:
             return False, "진행 중인 기록이 없습니다."
-        how = "수동(시각보정)" if at else "수동"
+        how = how or ("수동(시각보정)" if at else "수동")
         end = _close_segment(ss, seg, at or now(), how, reason)
         w = _wo_row(d, wo_no)
         _write(ss.worksheet(SHEET_WO), [(f"L{w['_row']}", [["일시정지"]])])
@@ -422,28 +423,123 @@ def review_wo(wo_no, reviewer, approve=True, note=""):
         return False, f"검수 저장 실패: {e}"
 
 
+def auto_stop_hours() -> float:
+    try:
+        h = float(st.secrets.get("auto_stop_hours", DEFAULT_AUTO_STOP_HOURS))
+        return h if h > 0 else DEFAULT_AUTO_STOP_HOURS
+    except Exception:
+        return DEFAULT_AUTO_STOP_HOURS
+
+
 def auto_close_stale():
-    """어제 이전에 시작해 아직 열린 구간을 해당일 퇴근 시각으로 자동 종료 + WO에 ⚠ 표시."""
+    """열린 지 auto_stop_hours를 넘은 구간을 '시작 + 제한시간'에서 정지. 실제 시각은 본인이 보정."""
     d = load_all()
-    ss = _ss()
-    if d is None or ss is None:
+    if d is None or d["log"].empty:
         return 0
-    stale = d["log"][d["log"]["종료"].isna() & d["log"]["시작"].notna()]
-    stale = stale[stale["시작"].map(lambda x: x.date() < today())]
+    limit = timedelta(hours=auto_stop_hours())
+    t = now()
+    open_log = d["log"][d["log"]["종료"].isna() & d["log"]["시작"].notna()]
+    stale = open_log[open_log["시작"].map(lambda x: t - x > limit)]
     if stale.empty:
+        return 0
+    ss = _ss()
+    if ss is None:
         return 0
     ws_wo = ss.worksheet(SHEET_WO)
     for _, s in stale.iterrows():
-        end = datetime.combine(s["시작"].date(), SHIFT_END)
-        if end <= s["시작"]:
-            end = s["시작"] + timedelta(hours=1)
-        _close_segment(ss, s, end, "자동종료(퇴근)", "일시정지 누락 추정")
+        end = s["시작"] + limit
+        _close_segment(ss, s, end, AUTO_STOP, "일시정지 누락 추정")
         w = _wo_row(d, s["WO번호"])
         if w is not None:
-            ups = [(f"Z{w['_row']}", [[_flag(w['플래그·비고'],
-                    f"⚠ {s['시작']:%m/%d} {s['기록자']} 미종료→{end:%H:%M} 자동종료, 시간 확인")]])]
+            flag = _flag(w["플래그·비고"],
+                         f"⚠ {s['시작']:%m/%d} {s['기록자']} {auto_stop_hours():g}h 초과 자동정지, 시간 확인")
+            ups = [(f"Z{w['_row']}", [[flag]])]
             if w["상태"] == "진행 중":
                 ups.append((f"L{w['_row']}", [["일시정지"]]))
             _write(ws_wo, ups)
+            d["wo"].loc[d["wo"]["WO번호"] == s["WO번호"], "플래그·비고"] = flag
     clear_cache()
     return len(stale)
+
+
+def pending_fixes(log, worker):
+    """자동 정지되어 실제 종료 시각 확인이 필요한 구간."""
+    return log[(log["기록자"] == worker) & (log["종료 방식"] == AUTO_STOP)]
+
+
+def fix_segment(log_id, end):
+    """자동 정지 구간의 종료 시각을 실제 값으로 확정."""
+    try:
+        d = load_all()
+        ss = _ss()
+        if d is None or ss is None:
+            return False, "Sheets 미연결"
+        hit = d["log"][d["log"]["로그ID"] == log_id]
+        if hit.empty:
+            return False, "기록을 찾지 못했습니다."
+        seg = hit.iloc[0]
+        if not seg["시작"] < end <= now():
+            return False, "종료 시각은 시작 이후, 지금 이전이어야 합니다."
+        ws_log = ss.worksheet(SHEET_LOG)
+        ids = ws_log.col_values(1)
+        if log_id not in ids:
+            clear_cache()
+            return False, "기록 위치가 바뀌었습니다. 새로고침 후 다시 시도하세요."
+        seg = seg.copy()
+        seg["_row"] = ids.index(log_id) + 1
+        _close_segment(ss, seg, end, "자동정지→보정")
+        clear_cache()
+        return True, f"종료 시각 확정 {end:%m/%d %H:%M}"
+    except Exception as e:
+        return False, f"보정 실패: {e}"
+
+
+def add_segment(wo_no, worker, day, start, end, note=""):
+    """사후 입력: 지난 작업 구간 1줄 추가. 겹침·자정 넘김은 경고만 하고 저장."""
+    try:
+        d = load_all()
+        ss = _ss()
+        if d is None or ss is None:
+            return False, "Sheets 미연결"
+        w = _wo_row(d, wo_no)
+        if w is None:
+            return False, "WO를 찾을 수 없습니다."
+        s = datetime.combine(day, start)
+        e = datetime.combine(day, end)
+        if e == s:
+            return False, "시작과 종료 시각이 같습니다."
+        warns = []
+        if e < s:
+            e += timedelta(days=1)
+            warns.append("종료가 시작보다 일러 다음 날로 저장")
+        if e > now():
+            return False, "지금 이후의 시각은 입력할 수 없습니다. 날짜·시각을 확인하세요."
+        t = now()
+        for _, r in d["log"][d["log"]["기록자"] == worker].iterrows():
+            if r["시작"] and r["시작"] < e and s < (r["종료"] or t):
+                warns.append(f"{r['WO번호']} {r['시작']:%m/%d %H:%M} 기록과 겹침")
+                break
+
+        ws_log = ss.worksheet(SHEET_LOG)
+        row = _next_row(ws_log)
+        log_id = f"L{t:%y%m%d%H%M%S}-{row}"
+        _write(ws_log, [(f"A{row}:E{row}", [[log_id, wo_no, worker, fmt_dt(s), fmt_dt(e)]]),
+                        (f"G{row}:H{row}", [["사후 입력", note]])])
+
+        ups = []
+        if not w["최초 시작"] or s < w["최초 시작"]:
+            ups.append((f"M{w['_row']}", [[fmt_dt(s)]]))
+        if w["상태"] == "발행":
+            ups.append((f"L{w['_row']}", [["일시정지"]]))
+        if ups:
+            _write(ss.worksheet(SHEET_WO), ups)
+        todo = _todo_row(w["할일#"])
+        if todo is not None and todo["상태"] == "진행 전":
+            from todo_store import update_status
+            update_status(int(todo["_row"]), "진행 중", f"{wo_no} 작업 시간 사후 입력", worker,
+                          todo["비고"], number=todo["번호"])
+        clear_cache()
+        msg = f"⏱ {s:%m/%d %H:%M}–{e:%H:%M} 저장"
+        return True, msg + (" · ⚠ " + " / ".join(warns) if warns else "")
+    except Exception as ex:
+        return False, f"저장 실패: {ex}"

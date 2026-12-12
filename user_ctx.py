@@ -132,5 +132,8 @@ def current_user(show_picker=True):
 
 
 def logout():
+    if st.session_state.get("focus"):
+        from pages_content.focus import leave
+        leave()
     for k in ("pin_ok", "login", "me", "me_pick"):
         st.session_state.pop(k, None)

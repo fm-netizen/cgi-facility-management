@@ -5,10 +5,9 @@ import pandas as pd
 import streamlit as st
 
 from pages_content.field_input import _check_pin
-from todo_store import load_todos, update_status, set_assignee, today
+from todo_store import load_todos, set_assignee, today
 from user_ctx import current_user, is_manager, workers
 import wo_store as ws
-from pages_content import work_orders as wop
 
 LEAD_TAG = "[팀장 요청]"
 
@@ -24,7 +23,7 @@ def _due_txt(d, t):
 
 
 def _mine(df, me):
-    return df["담당자"].fillna("").map(lambda s: me in [x.strip() for x in s.replace("/", ",").split(",")])
+    return df["담당자"].fillna("").map(lambda s: me in [x.strip() for x in s.replace("/", ",").split(",")]).astype(bool)
 
 
 def _sort(df, t):
@@ -43,15 +42,6 @@ def _sort_mine(df, t):
     return df.assign(_p=prog, _d=due, _u=urg).sort_values(["_p", "_d", "_u"])
 
 
-def _open_wo(todo_no):
-    d = ws.load_all()
-    if d is None:
-        return None, None
-    wo = d["wo"]
-    hit = wo[(wo["할일#"] == str(todo_no)) & wo["상태"].isin(ws.OPEN_WO)]
-    return (hit.iloc[-1] if not hit.empty else None), d
-
-
 def _actor():
     """실제로 로그인해 버튼을 누르는 사람 (팀장이 다른 사람 화면을 보는 중이어도 팀장)."""
     from user_ctx import login_user
@@ -61,42 +51,6 @@ def _actor():
 def _names():
     w = workers()
     return w["이름"].tolist() if w is not None else []
-
-
-def _mine_actions(r, me):
-    """WO가 있으면 작업 티켓 카드, 없으면 ▶ 시작 / ✅ 완료(실제 작업자 기록)."""
-    actor = _actor() or me
-    w, d = _open_wo(r["번호"])
-    if w is not None:
-        wop._wo_card(w, d, me, False)
-        return
-    names = _names() or [me]
-    k = r["번호"]
-    who = st.multiselect("실제 작업자", names, default=[me] if me in names else [], key=f"w_{k}",
-                         help="담당자와 다른 사람이 처리했으면 실제로 한 사람을 고르세요.")
-    note = st.text_input("메모", key=f"n_{k}", label_visibility="collapsed", placeholder="완료 메모 (선택)")
-    c2, c3 = st.columns(2)
-    if c2.button("▶ 시작", key=f"s_{k}", width="stretch",
-                 help="작업 시간을 기록합니다 (작업 티켓 자동 발행)"):
-        ok, msg = ws.issue_wo({"할일#": r["번호"], "작업유형": "정기점검(PM)" if r["정기 ID"] else "수리",
-                               "구역": "기타", "설비·위치": r["구역·설비 ID"], "작업내용": r["할 일"],
-                               "우선순위": r["우선순위"] or "보통", "배정구분": "기술", "책임자": me,
-                               "예정일": r["마감일"]}, me, also_todo=False)
-        if ok:
-            ok, msg = ws.start_work(msg.split()[0], me)
-        st.session_state.today_flash = (ok, msg)
-        st.rerun()
-    if c3.button("✅ 완료", key=f"d_{k}", width="stretch", type="primary"):
-        if not who:
-            st.error("실제 작업자를 1명 이상 고르세요.")
-            return
-        text = f"완료 — 작업자: {', '.join(who)}" + (f" / {note.strip()}" if note.strip() else "")
-        if actor != me:
-            text += " (팀장 대리 입력)"
-        ok, msg = update_status(int(r["_row"]), "완료", text, actor, r["비고"], number=r["번호"])
-        st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
-        st.session_state.pop("tbl_mine_pick", None)
-        st.rerun()
 
 
 def _assign_box(r, actor):
@@ -118,28 +72,12 @@ def _assign_box(r, actor):
         st.rerun()
 
 
-def _row(r, t, me, kind):
-    """한 줄 카드 + 버튼. kind: mine | pool | lead"""
-    with st.container(border=True):
-        top = f"**#{r['번호']} {r['할 일']}**"
-        meta = [x for x in (r["긴급도"], _due_txt(r["마감일"], t), r["상태"], r["구역·설비 ID"],
-                            r["정기 ID"]) if x]
-        st.markdown(top + "  \n" + " · ".join(meta))
-        if kind == "mine":
-            _mine_actions(r, me)
-        elif kind == "pool":
-            if st.button("✋ 내가 맡기", key=f"c_{r['_row']}", width="stretch"):
-                ok, msg = set_assignee(int(r["_row"]), me, "담당 맡음", me, r["비고"], number=r["번호"])
-                st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
-                st.rerun()
-
-
 def _wo_marks():
     """할일# → 작업 티켓 표시(🟢 진행 / ⏸ 일시정지)."""
     d = ws.load_all()
     if d is None or d["wo"].empty:
         return {}
-    wo = d["wo"][d["wo"]["상태"].isin(ws.OPEN_WO)]
+    wo = d["wo"][d["wo"]["상태"].isin(["진행 중", "일시정지"])]
     return {str(r["할일#"]): ("🟢" if r["상태"] == "진행 중" else "⏸") for _, r in wo.iterrows() if r["할일#"]}
 
 
@@ -182,27 +120,50 @@ def _close(key):
     st.session_state.pop(key, None)
 
 
-def _action_panel(r, t, me, kind, key):
+def _pool_panel(r, t, me, key):
+    """팀 공용 — 선택한 일 맡기 (팀장은 담당자 지정)."""
     from user_ctx import login_role
     actor = _actor() or me
     with st.container(border=True):
         h1, h2 = st.columns([6, 1])
-        meta = [x for x in (r["긴급도"], _due_txt(r["마감일"], t), r["상태"], r["구역·설비 ID"],
-                            ("담당 " + r["담당자"]) if r["담당자"] else "") if x]
+        meta = [x for x in (r["긴급도"], _due_txt(r["마감일"], t), r["상태"], r["구역·설비 ID"]) if x]
         h1.markdown(f"**#{r['번호']} {r['할 일']}**  \n" + " · ".join(meta))
         h2.button("✖ 닫기", key=f"x_{key}", on_click=_close, args=(key,), width="stretch")
-        if kind == "mine":
-            _mine_actions(r, me)
-        else:
-            label = "✋ 내가 맡기" if actor == me else f"✋ {me}에게 맡기기 (팀장 대리)"
-            if st.button(label, key=f"c_{r['번호']}", width="stretch", type="primary"):
-                note = "담당 맡음" if actor == me else f"담당 지정 → {me} (팀장 대리)"
-                ok, msg = set_assignee(int(r["_row"]), me, note, actor, r["비고"], number=r["번호"])
-                st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
-                _close(key)
-                st.rerun()
+        label = "✋ 내가 맡기" if actor == me else f"✋ {me}에게 맡기기 (팀장 대리)"
+        if st.button(label, key=f"c_{r['번호']}", width="stretch", type="primary"):
+            note = "담당 맡음" if actor == me else f"담당 지정 → {me} (팀장 대리)"
+            ok, msg = set_assignee(int(r["_row"]), me, note, actor, r["비고"], number=r["번호"])
+            st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
+            _close(key)
+            st.rerun()
         if is_manager(login_role()):
             _assign_box(r, actor)
+
+
+def _enter(r, me, key):
+    """내 할 일 줄 선택 → 작업 화면."""
+    from pages_content import focus
+    _close(key)
+    ok, msg = focus.open_for_todo(r, me)
+    if not ok:
+        st.session_state.today_flash = (ok, msg)
+    st.rerun()
+
+
+def _running_box(me):
+    from pages_content import focus
+    ws.auto_close_stale()
+    d = ws.load_all()
+    if d is None:
+        return
+    focus.fix_prompts(d, me)
+    seg = ws.open_segment(d["log"], me)
+    if seg is not None:
+        hit = d["wo"][d["wo"]["WO번호"] == seg["WO번호"]]
+        name = hit.iloc[0]["작업내용"] if not hit.empty else ""
+        st.success(f"▶ 진행 중: {seg['WO번호']} {name} · {seg['시작']:%H:%M} 시작")
+        st.button("🎯 작업 화면 열기", key="open_running", width="stretch", type="primary",
+                  on_click=focus.open_focus, args=(seg["WO번호"], me))
 
 
 def show():
@@ -217,6 +178,8 @@ def show():
     f = st.session_state.pop("today_flash", None) or st.session_state.pop("wo_flash", None)
     if f:
         (st.success if f[0] else st.error)(f[1])
+
+    _running_box(me)
 
     df = load_todos()
     if df is None:
@@ -273,16 +236,16 @@ def show():
     if mine_now.empty:
         st.caption("3일 내 할 일 없음")
     else:
-        st.caption("줄(아무 칸)을 누르면 아래에 시작·완료 버튼이 나옵니다 · 🟢 작업 중 · ⏸ 일시정지")
+        st.caption("줄(아무 칸)을 누르면 작업 화면이 열립니다 · 🟢 작업 중 · ⏸ 일시정지")
         sel = _table(mine_now.head(30), t, "tbl_mine", marks)
         if sel is not None:
-            _action_panel(sel, t, me, "mine", "tbl_mine")
+            _enter(sel, me, "tbl_mine")
     rest = len(mine) - len(mine_now)
     if rest > 0:
         with st.expander(f"이후 예정 {rest}건"):
             sel = _table(mine[~mine.index.isin(mine_now.index)], t, "tbl_later", marks)
             if sel is not None:
-                _action_panel(sel, t, me, "mine", "tbl_later")
+                _enter(sel, me, "tbl_later")
 
     with st.expander(f"👥 팀 공용 — 먼저 맡는 사람 ({len(pool)})", expanded=False):
         if pool.empty:
@@ -290,7 +253,7 @@ def show():
         else:
             sel = _table(pool.head(30), t, "tbl_pool", marks)
             if sel is not None:
-                _action_panel(sel, t, me, "pool", "tbl_pool")
+                _pool_panel(sel, t, me, "tbl_pool")
 
     _my_record(df, me, t)
 
