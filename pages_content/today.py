@@ -465,15 +465,20 @@ def _my_record(df, me, t):
                 "종료": log["종료"].map(lambda x: f"{x:%H:%M}" if pd.notna(x) else "진행 중"),
                 "시간(h)": pd.to_numeric(log["시간(h)"], errors="coerce").fillna(0).round(2).astype(float),
                 "_k": log["시작"],
+                "_no": log["WO번호"].map(lambda n: str(wo.at[n, "할일#"]) if n in wo.index else ""),
             })
 
     hrs = float(segs["시간(h)"].sum()) if not segs.empty else 0.0
     st.caption(f"완료 **{len(done)}건** · 작업 시간 **{hrs:.1f}h** ({span})")
     rows = []
     for _, r in done.iterrows():
+        mine = segs[segs["_no"] == str(r["번호"])] if not segs.empty else segs
+        h = float(mine["시간(h)"].sum()) if not mine.empty else 0.0
         rows.append({"_k": pd.Timestamp(r["완료일"]) + pd.Timedelta(hours=23, minutes=59),
                      "날짜": f"{r['완료일']:%m/%d}", "구분": "✅",
-                     "내용": f"#{r['번호']} {r['할 일']}", "시간": ""})
+                     "내용": f"#{r['번호']} {r['할 일']}", "시간": f"{h:.1f}h" if h else ""})
+        if not mine.empty:
+            segs = segs.drop(mine.index)
     if not segs.empty:
         for _, r in segs.iterrows():
             rows.append({"_k": r["_k"], "날짜": r["날짜"], "구분": "⏱",
