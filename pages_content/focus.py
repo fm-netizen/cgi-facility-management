@@ -60,11 +60,11 @@ def fix_prompts(data, me):
     for _, s in ws.pending_fixes(data["log"], me).iterrows():
         k = s["로그ID"]
         with st.form(f"fix_{k}"):
-            st.warning(f"⚠ {s['WO번호']} · {s['시작']:%m/%d %H:%M} 시작 기록이 "
+            st.warning(f"⚠ {s['WO번호']} · {s['시작']:%m/%d} {ws.t12(s['시작'])} 시작 기록이 "
                        f"{ws.auto_stop_hours():g}시간을 넘어 자동 정지됐습니다. 실제 종료 시각을 입력하세요.")
             c1, c2 = st.columns(2)
             d = c1.date_input("실제 종료 날짜", value=s["종료"].date(), key=f"fd_{k}")
-            t = c2.time_input("실제 종료 시각", value=s["종료"].time(), step=300, key=f"ft_{k}")
+            t = c2.time_input("실제 종료 시각", value=s["종료"].time(), step=300, format="12h", key=f"ft_{k}")
             if st.form_submit_button("종료 시각 확정", type="primary", width="stretch"):
                 ok, msg = ws.fix_segment(k, datetime.combine(d, t))
                 if ok:
@@ -90,14 +90,19 @@ def _times(log, wo_no, me):
         st.success(f"▶ 진행 중 · {seg['시작']:%m/%d %H:%M} 시작")
 
 
+def _r5(dt):
+    """5분 단위로 내림한 시각 (시간 입력칸 간격과 맞춤)."""
+    return dt.replace(minute=dt.minute - dt.minute % 5, second=0, microsecond=0).time()
+
+
 def _manual_form(wo_no, me, names):
     with st.form(f"manual_{wo_no}"):
         st.markdown("**⏱ 사후 입력** — 지난 작업 시간 추가")
         now = ws.now()
         day = st.date_input("날짜", value=now.date(), max_value=now.date(), key=f"md_{wo_no}")
         c1, c2 = st.columns(2)
-        start = c1.time_input("시작", value=(now - timedelta(hours=1)).time(), step=300, key=f"ms_{wo_no}")
-        end = c2.time_input("종료", value=now.time(), step=300, key=f"me_{wo_no}")
+        start = c1.time_input("시작", value=_r5(now - timedelta(hours=1)), step=300, format="12h", key=f"ms_{wo_no}")
+        end = c2.time_input("종료", value=_r5(now), step=300, format="12h", key=f"me_{wo_no}")
         note = st.text_input("내용", key=f"mn_{wo_no}")
         who = st.selectbox("작업자", names, index=names.index(me) if me in names else 0, key=f"mw_{wo_no}")
         if st.form_submit_button("저장", type="primary", width="stretch"):
@@ -120,10 +125,9 @@ def photo_box(wo_no, me, links, key):
     stage = c1.segmented_control("구분", list(ps.STAGES), default="전", key=f"ps_{key}",
                                  format_func=lambda x: f"작업 {x}", label_visibility="collapsed") or "전"
     n = st.session_state.get(f"pn_{key}", 0)
-    files = st.file_uploader("사진 선택/촬영", type=["jpg", "jpeg", "png"], accept_multiple_files=True,
-                             key=f"pf_{key}_{n}", label_visibility="collapsed")
+    files = ps.picker(key, n)
     if st.button(f"📷 작업 {stage} 사진 저장", key=f"pb_{key}", width="stretch", disabled=not files):
-        ok, msg = ps.attach(wo_no, stage, [(f.name, f.getvalue()) for f in files], me)
+        ok, msg = ps.attach(wo_no, stage, files, me)
         st.session_state.today_flash = (ok, msg)
         if ok:
             st.session_state[f"pn_{key}"] = n + 1
@@ -204,8 +208,8 @@ def show():
     else:
         st.dataframe(pd.DataFrame({
             "날짜": log["시작"].map(lambda x: f"{x:%m/%d}" if pd.notna(x) else ""),
-            "시작": log["시작"].map(lambda x: f"{x:%H:%M}" if pd.notna(x) else ""),
-            "종료": log["종료"].map(lambda x: f"{x:%H:%M}" if pd.notna(x) else "진행 중"),
+            "시작": log["시작"].map(lambda x: ws.t12(x) if pd.notna(x) else ""),
+            "종료": log["종료"].map(lambda x: ws.t12(x) if pd.notna(x) else "진행 중"),
             "작업자": log["기록자"],
             "방식": log["종료 방식"],
             "내용": log["비고"],

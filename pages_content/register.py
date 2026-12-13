@@ -122,8 +122,8 @@ def _construction_form(me):
         after = c2.checkbox("이미 작업함 (사후 기록)")
         d1, d2, d3 = st.columns(3)
         wd = d1.date_input("작업일", value=today())
-        ts = d2.time_input("시작", value=None, step=900)
-        te = d3.time_input("종료", value=None, step=900)
+        ts = d2.time_input("시작", value=None, step=900, format="12h")
+        te = d3.time_input("종료", value=None, step=900, format="12h")
         if st.form_submit_button("등록", type="primary", width="stretch"):
             t = task.strip()
             if w is None or not t:

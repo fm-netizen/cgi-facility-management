@@ -1,5 +1,5 @@
 """🗓 오늘 — 내 할 일 + 팀 공용 + 긴급. 팀장은 배정·팀 현황 추가."""
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 
 import pandas as pd
 import streamlit as st
@@ -110,12 +110,12 @@ def _table(df, t, key, marks, rows=7, owner=False):
     ev = st.dataframe(v, hide_index=True, width="stretch", key=key,
                       on_select="rerun", selection_mode=["single-row", "single-cell"],
                       height=38 + 35 * min(len(v), rows),
-                      column_config={"#": st.column_config.TextColumn(width=40),
-                                     "할 일": st.column_config.TextColumn(width=140),
-                                     "마감": st.column_config.TextColumn(width=58),
-                                     "상태": st.column_config.TextColumn(width=55),
-                                     "구역": st.column_config.TextColumn(width=42),
-                                     "담당": st.column_config.TextColumn(width=52)})
+                      column_config={"#": st.column_config.TextColumn(width=36),
+                                     "할 일": st.column_config.TextColumn(width=250),
+                                     "마감": st.column_config.TextColumn(width=52),
+                                     "상태": st.column_config.TextColumn(width=52),
+                                     "구역": st.column_config.TextColumn(width=40),
+                                     "담당": st.column_config.TextColumn(width=48)})
     sel = ev.selection if ev else None
     rows = list(sel.rows) if sel and sel.get("rows") else []
     if not rows and sel and sel.get("cells"):          # 칸(셀)만 눌러도 그 줄로 인식
@@ -442,8 +442,8 @@ def _my_record(df, me, t):
                 ".st-key-rec_head [data-testid=stColumn]{min-width:0}</style>", unsafe_allow_html=True)
     c1, c2 = st.container(key="rec_head").columns([1, 1], vertical_alignment="center")
     c1.markdown("**✅ 내가 한 일**")
-    span = c2.segmented_control("기간", ["오늘", "7일", "30일"], default="7일", key="rec_span",
-                                label_visibility="collapsed") or "7일"
+    span = c2.segmented_control("기간", ["오늘", "7일", "30일"], default="오늘", key="rec_span",
+                                label_visibility="collapsed") or "오늘"
     since = t - timedelta(days={"오늘": 0, "7일": 6, "30일": 29}[span])
 
     done = df[(df["상태"] == "완료") & df["완료일"].map(lambda d: d is not None and d >= since)]
@@ -462,8 +462,8 @@ def _my_record(df, me, t):
                 "날짜": log["시작"].map(lambda x: f"{x:%m/%d}"),
                 "할 일": log["WO번호"].map(lambda n: (f"#{wo.at[n, '할일#']} " if n in wo.index and wo.at[n, "할일#"] else "")
                                          + (wo.at[n, "작업내용"] if n in wo.index else n)),
-                "시작": log["시작"].map(lambda x: f"{x:%H:%M}"),
-                "종료": log["종료"].map(lambda x: f"{x:%H:%M}" if pd.notna(x) else "진행 중"),
+                "시작": log["시작"].map(ws.t12),
+                "종료": log["종료"].map(lambda x: ws.t12(x) if pd.notna(x) else "진행 중"),
                 "시간(h)": pd.to_numeric(log["시간(h)"], errors="coerce").fillna(0).round(2).astype(float),
                 "_k": log["시작"],
                 "_no": log["WO번호"].map(lambda n: str(wo.at[n, "할일#"]) if n in wo.index else ""),
@@ -498,8 +498,8 @@ def _my_record(df, me, t):
                       column_order=["날짜", "구분", "내용", "시간"],
                       column_config={"날짜": st.column_config.TextColumn(width=46),
                                      "구분": st.column_config.TextColumn(width=40),
-                                     "내용": st.column_config.TextColumn(width=190),
-                                     "시간": st.column_config.TextColumn(width=120)})
+                                     "내용": st.column_config.TextColumn(width=250),
+                                     "시간": st.column_config.TextColumn(width=140)})
     sel = ev.selection if ev else None
     idx = list(sel.rows) if sel and sel.get("rows") else []
     if not idx and sel and sel.get("cells"):
@@ -509,6 +509,10 @@ def _my_record(df, me, t):
     pick = st.session_state.get("rec_pick")
     if pick and pick in set(v["_pick"]):
         _record_editor(pick, df, d, me)
+
+
+def _r5(dt):
+    return dt.replace(minute=dt.minute - dt.minute % 5, second=0, microsecond=0).time()
 
 
 def _photo_add(d, r, me, key):
@@ -525,10 +529,9 @@ def _photo_add(d, r, me, key):
     n = st.session_state.get("rec_n", 0)
     stage = st.segmented_control("구분", list(ps.STAGES), default="후", key=f"rps_{key}",
                                  format_func=lambda x: f"작업 {x}", label_visibility="collapsed") or "후"
-    files = st.file_uploader("사진 선택/촬영", type=["jpg", "jpeg", "png"], accept_multiple_files=True,
-                             key=f"rpf_{key}_{n}", label_visibility="collapsed")
+    files = ps.picker(f"r{key}", n)
     if st.button(f"📷 작업 {stage} 사진 저장", key=f"rpb_{key}", width="stretch", disabled=not files):
-        _saved(*ps.attach_to_todo(r["번호"], r["할 일"], stage, [(f.name, f.getvalue()) for f in files], me))
+        _saved(*ps.attach_to_todo(r["번호"], r["할 일"], stage, files, me))
     for st_, when, url in ps.parse(links):
         st.markdown(f"[{st_} · {when}]({url})")
 
@@ -559,12 +562,17 @@ def _record_editor(pick, df, d, me):
         r = hit.iloc[0]
         with st.container(border=True):
             st.markdown(f"**#{r['번호']} {r['할 일']}**")
+            segs_ = _todo_segments(d, key, me)
+            if not segs_.empty:
+                st.caption("기록된 작업 시간: " + " · ".join(
+                    f"{g['시작']:%m/%d} {ws.t12(g['시작'])}–{ws.t12(g['종료']) if pd.notna(g['종료']) else '진행 중'}"
+                    for _, g in segs_.iterrows()))
             with st.form(f"rec_time_{key}"):
                 st.markdown("**⏱ 작업 시간 추가**")
                 day = st.date_input("날짜", value=min(r["완료일"] or t, t), max_value=t, key=f"rd_{key}")
                 c1, c2 = st.columns(2)
-                s_t = c1.time_input("시작", value=time(9, 0), step=300, key=f"rs_{key}")
-                e_t = c2.time_input("종료", value=time(10, 0), step=300, key=f"re_{key}")
+                s_t = c1.time_input("시작", value=_r5(ws.now() - timedelta(hours=1)), step=300, format="12h", key=f"rs_{key}")
+                e_t = c2.time_input("종료", value=_r5(ws.now()), step=300, format="12h", key=f"re_{key}")
                 note = st.text_input("내용 (선택)", key=f"rn_{key}")
                 if st.form_submit_button("⏱ 시간 저장", type="primary", width="stretch"):
                     _saved(*ws.add_time_to_todo(r["번호"], r["할 일"], me, day, s_t, e_t, note.strip()))
@@ -598,9 +606,9 @@ def _seg_form(g, t):
         st.markdown(f"**⏱ 작업 시간 수정** — {g['WO번호']}")
         day = st.date_input("날짜", value=g["시작"].date(), max_value=t, key=f"gd_{key}")
         c1, c2 = st.columns(2)
-        s_t = c1.time_input("시작", value=g["시작"].time(), step=300, key=f"gs_{key}")
+        s_t = c1.time_input("시작", value=g["시작"].time(), step=60, format="12h", key=f"gs_{key}")
         end0 = g["종료"] if pd.notna(g["종료"]) else ws.now()
-        e_t = c2.time_input("종료", value=end0.time(), step=300, key=f"ge_{key}")
+        e_t = c2.time_input("종료", value=end0.time(), step=60, format="12h", key=f"ge_{key}")
         note = st.text_input("내용", value=g["비고"] or "", key=f"gn_{key}")
         if st.form_submit_button("💾 수정 저장", type="primary", width="stretch"):
             s_dt, e_dt = datetime.combine(day, s_t), datetime.combine(day, e_t)

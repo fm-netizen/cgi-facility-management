@@ -53,6 +53,11 @@ def today() -> date:
     return now().date()
 
 
+def t12(dt) -> str:
+    """화면 표시용 12시간제 (3:40PM)."""
+    return f"{dt.hour % 12 or 12}:{dt.minute:02d}{'AM' if dt.hour < 12 else 'PM'}"
+
+
 def fmt_dt(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%d %H:%M") if dt else ""
 
@@ -369,9 +374,13 @@ def complete_work(wo_no, worker, *, at=None, workers=None, deduct_min=0,
             (f"N{r}", [[fmt_dt(t)]]),
             (f"P{r}:Q{r}", [[int(deduct_min or 0), ", ".join(names)]]),
             (f"U{r}", [[float(outside_cost or 0)]]),
-            (f"W{r}:X{r}", [[comment, photo]]),
+            (f"W{r}", [[comment]]),
             (f"Z{r}", [[flag_txt]]),
         ])
+
+        if photo:      # 예전 방식의 링크 직접 입력 — 기존 사진 기록을 지우지 않고 덧붙임
+            cur = w["사진 링크"] or ""
+            _write(ws_wo, [(f"X{r}", [[(cur + "\n" if cur else "") + f"후|{fmt_dt(t)}|{photo}"]])])
 
         mats = [m for m in (materials or [])
                 if (m.get("code") or m.get("name")) and (m.get("qty") or 0) > 0]

@@ -4,6 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from pages_content.field_input import _check_pin
+import photo_store as ps
 import wo_store as ws
 
 
@@ -19,7 +20,7 @@ def _time_override(key, label="실제 시각이 지금과 다름 (일시정지·
         return None
     c1, c2 = st.columns(2)
     d = c1.date_input("날짜", value=ws.today(), key=f"{key}_d")
-    t = c2.time_input("시각", value=ws.now().time(), step=300, key=f"{key}_t")
+    t = c2.time_input("시각", value=ws.now().time(), step=300, format="12h", key=f"{key}_t")
     return datetime.combine(d, t)
 
 
@@ -84,8 +85,7 @@ def _complete_form(row, data, me, hours):
         outside = c2.number_input("외주비 (US$)", min_value=0.0, step=10.0, key=f"oc_{wo_no}")
         comment = st.text_area("결과 코멘트 *", key=f"cm_{wo_no}",
                                placeholder="원인 / 조치 내용 / 후속 필요 사항")
-        photo = st.text_input("사진 링크 (선택)", key=f"ph_{wo_no}",
-                              placeholder="Google Drive·Photos 공유 링크")
+        st.caption("📷 사진은 작업 화면의 '📷 사진'에서 올립니다. 못 올렸으면 나중에 오늘 → 내가 한 일에서 추가하세요.")
         st.markdown("사용 자재·부품 (없으면 비워두기) — 목록에 없으면 **직접 입력 품명**에 적으세요")
         mats = st.data_editor(
             pd.DataFrame({"목록에서 선택": [""] * 3, "직접 입력 품명": [""] * 3,
@@ -121,7 +121,7 @@ def _complete_form(row, data, me, hours):
                 return
             _say(*ws.complete_work(wo_no, me, at=at, workers=crew or [me],
                                    deduct_min=deduct, outside_cost=outside,
-                                   comment=comment.strip(), photo=photo.strip(), materials=used))
+                                   comment=comment.strip(), materials=used))
             st.rerun()
 
 
@@ -203,8 +203,8 @@ def _tab_review(data, me, role):
             st.markdown(f"- 작업자: **{r['작업자'] or '-'}** · 기록 {hours:.2f}h · 차감 {r['차감(분)'] or 0}분\n"
                         f"- 순작업 {r['순작업(h)']}h · 인시 {r['인시(Man-h)']} · 자재비 ${r['자재비(US$)'] or 0} · "
                         f"외주비 ${r['외주비(US$)'] or 0}\n- 코멘트: {r['결과 코멘트']}")
-            if r["사진 링크"]:
-                st.markdown(f"- [사진 보기]({r['사진 링크']})")
+            for st_, when, url in ps.parse(r["사진 링크"]):
+                st.markdown(f"- [작업 {st_} · {when}]({url})")
             if r["플래그·비고"]:
                 st.warning(r["플래그·비고"])
             logs = data["log"][data["log"]["WO번호"] == r["WO번호"]][["기록자", "시작", "종료", "종료 방식"]]

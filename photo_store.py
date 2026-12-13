@@ -30,7 +30,9 @@ def shrink(data: bytes):
     """긴 변 1600px JPEG로 축소(EXIF 회전 반영). 실패 시 None."""
     try:
         from PIL import Image, ImageOps
-        im = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
+        src = Image.open(io.BytesIO(data))
+        src.draft("RGB", (MAX_SIDE, MAX_SIDE))      # JPEG는 줄여서 읽어 메모리 절약
+        im = ImageOps.exif_transpose(src).convert("RGB")
         im.thumbnail((MAX_SIDE, MAX_SIDE))
         out = io.BytesIO()
         im.save(out, "JPEG", quality=80)
@@ -77,6 +79,19 @@ def _upload(jpeg: bytes, name: str, month: str):
     r.raise_for_status()
     j = r.json()
     return j.get("webViewLink") or f"https://drive.google.com/file/d/{j['id']}/view"
+
+
+def picker(key, n=0):
+    """사진 고르기. 반환: [(파일명, bytes)]. 앨범/파일 선택 또는 앱 안에서 바로 촬영."""
+    src = st.segmented_control("방법", ["🖼 앨범·파일", "📸 바로 촬영"], default="🖼 앨범·파일",
+                               key=f"psrc_{key}", label_visibility="collapsed") or "🖼 앨범·파일"
+    if src == "📸 바로 촬영":
+        shot = st.camera_input("촬영", key=f"pcam_{key}_{n}", label_visibility="collapsed")
+        return [(shot.name or "camera.jpg", shot.getvalue())] if shot else []
+    files = st.file_uploader("사진 선택", type=["jpg", "jpeg", "png"], accept_multiple_files=True,
+                             key=f"pf_{key}_{n}", label_visibility="collapsed")
+    st.caption("💡 폰 메모리가 부족하면 화면이 새로고침됩니다. 카메라로 먼저 찍어 두고 여기서 '앨범'으로 고르거나, 다른 브라우저 탭을 닫으세요.")
+    return [(f.name, f.getvalue()) for f in files]
 
 
 def parse(text):
