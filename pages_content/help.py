@@ -1,0 +1,130 @@
+"""❓ 사용법 · 자주 묻는 질문 · 질문하기(Slack #fm-team + ❓ Q&A 시트)."""
+import pandas as pd
+import streamlit as st
+
+import notify
+from pages_content.field_input import _check_pin
+from user_ctx import is_manager, login_role, login_user
+import wo_store as ws
+
+START = """
+**1. 오늘 화면에서 시작**
+- 로그인하면 **내 할 일**이 마감 순으로 나옵니다. 줄을 누르면 **작업 화면**이 열립니다.
+- 담당이 없는 **팀 공용** 일은 줄을 눌러 "내가 맡기"로 가져옵니다.
+
+**2. 작업 화면**
+- **▶ 시작** → 작업 → **⏸ 일시정지** (점심·다른 일). 화면을 나가면 자동으로 일시정지됩니다.
+- 끝나면 **■ 완료 보고**. 쓴 자재·외주비가 있으면 같이 입력합니다.
+- 시작을 못 눌렀으면 **⏱ 사후 입력**으로 날짜·시작·종료 시각을 넣습니다.
+- 8시간 넘게 켜져 있으면 자동 정지되고, 실제 종료 시각을 물어봅니다.
+
+**3. 내가 한 일 (오늘 화면 맨 아래)**
+- ✅ 완료한 일 한 줄에 작업 시간 합계가 함께 보입니다. ⏱는 아직 끝나지 않은 작업의 시간 구간입니다.
+- 줄을 누르면 **작업 시간 추가·수정, 사진 추가, 메모 추가**를 할 수 있습니다.
+"""
+
+PHOTO = """
+**작업 전 · 작업 후 사진을 남깁니다.**
+- 작업 화면의 **📷 사진**에서 `작업 전` / `작업 후`를 고르고 촬영(또는 선택) → **저장**.
+- 한 번에 여러 장 가능. 큰 사진은 자동으로 줄여 저장됩니다.
+- **못 올렸거나 촬영할 수 없는 구역(락커룸·사우나 등)은 나중에 올립니다.**
+  오늘 → 내가 한 일 → 해당 줄 → **📷 사진 추가**.
+- 사진이 없어도 작업과 완료 보고는 저장됩니다(막지 않습니다). 다만 빠뜨리지 않도록 나중에 꼭 올려 주세요.
+- 앱이 안 될 때만 메신저로 보내고, 팀장이 앱에 올립니다.
+"""
+
+LEAD = """
+**팀장용**
+- **👷 담당자·마감일 지정**: 줄을 여러 개 선택 → 담당(비우면 공용)·마감일 → 저장. 담당이 바뀌면 Slack에 알림이 갑니다.
+- **👥 팀 전체 할 일**: 3일·7일·전체로 담당자와 함께 보고, 다른 사람 일을 대신 완료할 수 있습니다(기록에 "대신 처리" 표시).
+- **📊 관리**: 작업 티켓 검수, 정기 업무, 대시보드.
+- 긴급 등록은 즉시·당일이면 마감일이 오늘로 자동 입력됩니다.
+"""
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _faq():
+    try:
+        ss = ws._ss()
+        if ss is None:
+            return pd.DataFrame()
+        rows = ss.worksheet(ws.SHEET_QA).get_all_values()
+    except Exception:
+        return pd.DataFrame()
+    if len(rows) < 2:
+        return pd.DataFrame()
+    head = rows[0]
+    df = pd.DataFrame([(r + [""] * len(head))[:len(head)] for r in rows[1:]], columns=head)
+    if "답변" not in df or "질문" not in df:
+        return pd.DataFrame()
+    return df[df["답변"].astype(str).str.strip() != ""]
+
+
+def _faq_tab():
+    f = _faq()
+    if f.empty:
+        st.caption("등록된 질문이 아직 없습니다.")
+        return
+    q = st.text_input("🔎 검색", placeholder="예: 시간 추가, 사진, 완료", key="faq_q").strip()
+    if q:
+        f = f[f.apply(lambda r: q in " ".join(map(str, r.values)), axis=1)]
+    if f.empty:
+        st.caption("찾는 내용이 없으면 '질문하기'에서 물어보세요.")
+    for _, r in f.iloc[::-1].head(30).iterrows():
+        st.markdown(f"**Q. {r['질문']}**\n\nA. {r['답변']}")
+        st.divider()
+
+
+def _ask_tab(me):
+    with st.form("ask_form", clear_on_submit=True):
+        q = st.text_area("궁금한 점이나 불편한 점", height=110, key="ask_text",
+                         placeholder="예: 완료 보고했는데 시간이 0으로 나와요")
+        if st.form_submit_button("🙋 질문 보내기 (Slack #fm-team)", type="primary", width="stretch"):
+            q = q.strip()
+            if not q:
+                st.error("질문을 입력하세요.")
+                return
+            sent = notify.slack_team(f"❓ *질문* — {me or '익명'}\n{q}")
+            saved = _log_question(me, q)
+            st.session_state.help_flash = (True, "질문을 보냈습니다. " + notify.result_msg(sent)
+                                           + ("" if saved else " · Q&A 시트 기록 실패"))
+            _faq.clear()
+            st.rerun()
+
+
+def _log_question(me, q):
+    try:
+        ss = ws._ss()
+        sh = ss.worksheet(ws.SHEET_QA)
+        r = ws._next_row(sh)
+        ws._write(sh, [(f"A{r}:C{r}", [[ws.fmt_dt(ws.now()), me or "", q]]), (f"G{r}", [["대기"]])])
+        return True
+    except Exception:
+        return False
+
+
+def show():
+    st.title("❓ 사용법")
+    if not _check_pin():
+        return
+    me = login_user()
+    flash = st.session_state.pop("help_flash", None)
+    if flash:
+        (st.success if flash[0] else st.error)(flash[1])
+    names = ["🚀 시작하기", "📷 사진", "💬 자주 묻는 질문", "🙋 질문하기"]
+    lead = is_manager(login_role())
+    if lead:
+        names.insert(2, "👷 팀장용")
+    tabs = st.tabs(names)
+    by = dict(zip(names, tabs))
+    with by["🚀 시작하기"]:
+        st.markdown(START)
+    with by["📷 사진"]:
+        st.markdown(PHOTO)
+    if lead:
+        with by["👷 팀장용"]:
+            st.markdown(LEAD)
+    with by["💬 자주 묻는 질문"]:
+        _faq_tab()
+    with by["🙋 질문하기"]:
+        _ask_tab(me)

@@ -7,6 +7,7 @@ import streamlit as st
 from pages_content.field_input import _check_pin
 from todo_store import add_note, load_todos, set_assignee, today
 from user_ctx import current_user, is_manager, workers
+import photo_store as ps
 import wo_store as ws
 
 LEAD_TAG = "[팀장 요청]"
@@ -510,6 +511,28 @@ def _my_record(df, me, t):
         _record_editor(pick, df, d, me)
 
 
+def _photo_add(d, r, me, key):
+    """완료 건에 작업 전/후 사진을 나중에 추가."""
+    links = ""
+    if d is not None:
+        w = d["wo"][d["wo"]["할일#"] == str(key)]
+        links = "\n".join(x for x in w["사진 링크"] if x) if not w.empty else ""
+    nb, na = ps.counts(links)
+    st.markdown(f"**📷 사진 추가** — 지금 작업 전 {nb}장 · 작업 후 {na}장")
+    if not ps.configured():
+        st.caption("사진 저장 폴더 미설정 — 팀장에게 문의하세요.")
+        return
+    n = st.session_state.get("rec_n", 0)
+    stage = st.segmented_control("구분", list(ps.STAGES), default="후", key=f"rps_{key}",
+                                 format_func=lambda x: f"작업 {x}", label_visibility="collapsed") or "후"
+    files = st.file_uploader("사진 선택/촬영", type=["jpg", "jpeg", "png"], accept_multiple_files=True,
+                             key=f"rpf_{key}_{n}", label_visibility="collapsed")
+    if st.button(f"📷 작업 {stage} 사진 저장", key=f"rpb_{key}", width="stretch", disabled=not files):
+        _saved(*ps.attach_to_todo(r["번호"], r["할 일"], stage, [(f.name, f.getvalue()) for f in files], me))
+    for st_, when, url in ps.parse(links):
+        st.markdown(f"[{st_} · {when}]({url})")
+
+
 def _todo_segments(d, todo_no, me):
     if d is None or d["log"].empty:
         return pd.DataFrame()
@@ -545,6 +568,7 @@ def _record_editor(pick, df, d, me):
                 note = st.text_input("내용 (선택)", key=f"rn_{key}")
                 if st.form_submit_button("⏱ 시간 저장", type="primary", width="stretch"):
                     _saved(*ws.add_time_to_todo(r["번호"], r["할 일"], me, day, s_t, e_t, note.strip()))
+            _photo_add(d, r, me, key)
             mine = _todo_segments(d, key, me)
             if not mine.empty:
                 opts = {f"{g['시작']:%m/%d %H:%M}–{g['종료']:%H:%M} ({float(g['시간(h)'] or 0):.1f}h)"

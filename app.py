@@ -27,6 +27,7 @@ pages = {
     "🗓 오늘":   "today",
     "➕ 등록":   "register",
     "🏢 현황":   "status",
+    "❓ 사용법": "help",
 }
 MANAGER_PAGES = {"📊 관리 (개발자 전용)": "manage"}
 # 예전 화면 이름 → 새 화면 (버튼·링크 호환)
@@ -114,7 +115,7 @@ st.sidebar.markdown(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.8.6 · 2026-12-12")
+st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.9.0 · 2026-12-12")
 
 # ── Page Router ──────────────────────────────────────────────
 # 새로고침·재접속: 주소에 작업 티켓이 남아 있으면 작업 화면으로 복귀
@@ -130,6 +131,8 @@ if page == "wo":
     from pages_content import focus; focus.show()
 elif page == "register":
     from pages_content import register; register.show()
+elif page == "help":
+    from pages_content import help as helppage; helppage.show()
 elif page == "status":
     from pages_content import status; status.show()
 elif page == "manage":

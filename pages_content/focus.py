@@ -8,6 +8,7 @@ from pages_content.field_input import _check_pin
 from pages_content import work_orders as wop
 from todo_store import load_todos
 from user_ctx import current_user, is_manager, login_role, login_user
+import photo_store as ps
 import wo_store as ws
 
 
@@ -108,6 +109,30 @@ def _manual_form(wo_no, me, names):
             st.error(msg)
 
 
+def photo_box(wo_no, me, links, key):
+    """작업 전/후 사진 올리기 + 올린 사진 링크. 못 올리면 나중에 '내가 한 일'에서 올릴 수 있다."""
+    nb, na = ps.counts(links)
+    st.markdown(f"**📷 사진** — 작업 전 {nb}장 · 작업 후 {na}장")
+    if not ps.configured():
+        st.caption("사진 저장 폴더 미설정 — 팀장에게 문의하세요.")
+        return
+    c1, c2 = st.columns(2)
+    stage = c1.segmented_control("구분", list(ps.STAGES), default="전", key=f"ps_{key}",
+                                 format_func=lambda x: f"작업 {x}", label_visibility="collapsed") or "전"
+    n = st.session_state.get(f"pn_{key}", 0)
+    files = st.file_uploader("사진 선택/촬영", type=["jpg", "jpeg", "png"], accept_multiple_files=True,
+                             key=f"pf_{key}_{n}", label_visibility="collapsed")
+    if st.button(f"📷 작업 {stage} 사진 저장", key=f"pb_{key}", width="stretch", disabled=not files):
+        ok, msg = ps.attach(wo_no, stage, [(f.name, f.getvalue()) for f in files], me)
+        st.session_state.today_flash = (ok, msg)
+        if ok:
+            st.session_state[f"pn_{key}"] = n + 1
+        st.rerun()
+    for st_, when, url in ps.parse(links):
+        st.markdown(f"[{st_} · {when}]({url})")
+    st.caption("못 올렸거나 촬영 불가 구역은 나중에 오늘 → 내가 한 일에서 올릴 수 있습니다.")
+
+
 def _toggle(mode):
     cur = st.session_state.get("focus_mode")
     st.session_state.focus_mode = None if cur == mode else mode
@@ -166,6 +191,7 @@ def show():
 
     mode = st.session_state.get("focus_mode")
     names = data["workers"]["이름"].tolist()
+    photo_box(wo_no, me, row.get("사진 링크", ""), wo_no)
     if mode == "manual":
         _manual_form(wo_no, me, names)
     elif mode == "done":

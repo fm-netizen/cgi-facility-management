@@ -16,6 +16,7 @@ SHEET_MAT = "🔩 자재 사용"
 SHEET_DIR = "📦 자재·공구 디렉토리"
 SHEET_LOC = "📍 보관 위치"
 SHEET_WORKER = "👷 작업자"
+SHEET_QA = "❓ Q&A"
 
 WO_COLS = ["WO번호", "할일#", "발행일", "작업유형", "구역", "설비·위치", "작업내용",
            "우선순위", "배정구분", "책임자", "예정일", "상태", "최초 시작", "최종 종료",
@@ -545,32 +546,41 @@ def add_segment(wo_no, worker, day, start, end, note=""):
         return False, f"저장 실패: {ex}"
 
 
-def add_time_to_todo(todo_no, title, worker, day, start, end, note=""):
-    """완료된 할 일에 작업 시간을 사후 추가. 작업 티켓이 없으면 완료 상태로 새로 만든다."""
+def ensure_wo(todo_no, title, worker):
+    """할 일의 작업 티켓 번호. 없으면 새로 발행. 반환: (성공, WO번호 또는 오류, 새로 만들었는지)"""
     d = load_all()
     if d is None:
-        return False, "Sheets 미연결"
+        return False, "Sheets 미연결", False
     hit = d["wo"][d["wo"]["할일#"] == str(todo_no)]
-    created = hit.empty
-    if created:
-        ok, msg = issue_wo({"할일#": todo_no, "작업유형": "수리", "구역": "기타", "설비·위치": "",
-                            "작업내용": title, "우선순위": "보통", "배정구분": "기술",
-                            "책임자": worker, "예정일": None}, worker, also_todo=False)
-        if not ok:
-            return ok, msg
-        wo_no = msg.split()[0]
-    else:
-        wo_no = hit.iloc[-1]["WO번호"]
+    if not hit.empty:
+        return True, hit.iloc[-1]["WO번호"], False
+    ok, msg = issue_wo({"할일#": todo_no, "작업유형": "수리", "구역": "기타", "설비·위치": "",
+                        "작업내용": title, "우선순위": "보통", "배정구분": "기술",
+                        "책임자": worker, "예정일": None}, worker, also_todo=False)
+    return (True, msg.split()[0], True) if ok else (False, msg, False)
+
+
+def finish_created(wo_no, worker, end_at):
+    """사후에 새로 만든 작업 티켓을 완료 상태로 닫는다."""
+    d = load_all()
+    w = _wo_row(d, wo_no)
+    seg_end = d["log"][d["log"]["WO번호"] == wo_no]["종료"].max()
+    fin = seg_end if pd.notna(seg_end) else end_at
+    r = w["_row"]
+    _write(_ss().worksheet(SHEET_WO), [
+        (f"L{r}", [["완료"]]), (f"N{r}", [[fmt_dt(fin)]]),
+        (f"Q{r}", [[worker]]), (f"Z{r}", [[_flag(w["플래그·비고"], "완료 후 사후 입력")]])])
+    clear_cache()
+
+
+def add_time_to_todo(todo_no, title, worker, day, start, end, note=""):
+    """완료된 할 일에 작업 시간을 사후 추가. 작업 티켓이 없으면 완료 상태로 새로 만든다."""
+    ok, wo_no, created = ensure_wo(todo_no, title, worker)
+    if not ok:
+        return False, wo_no
     ok, msg = add_segment(wo_no, worker, day, start, end, note)
     if ok and created:
-        d = load_all()
-        w = _wo_row(d, wo_no)
-        seg_end = d["log"][d["log"]["WO번호"] == wo_no]["종료"].max()
-        r = w["_row"]
-        _write(_ss().worksheet(SHEET_WO), [
-            (f"L{r}", [["완료"]]), (f"N{r}", [[fmt_dt(seg_end)]]),
-            (f"Q{r}", [[worker]]), (f"Z{r}", [["완료 후 작업 시간 사후 입력"]])])
-        clear_cache()
+        finish_created(wo_no, worker, now())
     return ok, msg
 
 
