@@ -93,37 +93,53 @@ def _wo_marks():
     return {str(r["할일#"]): ("🟢" if r["상태"] == "진행 중" else "⏸") for _, r in wo.iterrows() if r["할일#"]}
 
 
+_WRAP_CSS = """<style>
+[class*="st-key-wl_"] button{justify-content:flex-start;text-align:left;height:auto;min-height:0;padding:.3rem .55rem}
+[class*="st-key-wl_"] button p{text-align:left;line-height:1.3;font-size:.9rem}
+[class*="st-key-wl_"] button div{justify-content:flex-start !important;text-align:left !important;width:100%}
+[class*="st-key-wl_"] [data-testid="stVerticalBlock"]{gap:.3rem}
+</style>"""
+
+
+def _esc(s):
+    s = str(s or "")
+    for ch in "\\`*_[]~$<>":
+        s = s.replace(ch, "\\" + ch)
+    return s
+
+
+def _set_pick(pk, value):
+    st.session_state[pk] = value
+
+
+def _wrap_list(items, key, rows, per=64, cap=640):
+    """한 줄 = 버튼 1개(내용이 길면 줄바꿈). 눌린 id를 {key}_pick에 저장. 칸 높이는 고정, 넘치면 스크롤."""
+    st.markdown(_WRAP_CSS, unsafe_allow_html=True)
+    pk = f"{key}_pick"
+    with st.container(height=min(len(items), rows) * per + 8 if len(items) * per < cap else cap, key=f"wl_{key}"):
+        for i, label in items:
+            st.button(label, key=f"{key}_b_{i}", width="stretch",
+                      type="primary" if st.session_state.get(pk) == i else "secondary",
+                      on_click=_set_pick, args=(pk, i))
+
+
 def _table(df, t, key, marks, rows=7, owner=False):
-    """한 줄 = 할 일 1건. 행을 누르면 아래에 작업 버튼이 나옴. 선택된 행(Series) 반환."""
+    """한 줄 = 할 일 1건(내용 줄바꿈 표시). 줄을 누르면 아래에 작업 버튼이 나옴. 선택된 행(Series) 반환."""
     if df.empty:
         return None
-    v = pd.DataFrame({
-        "#": df["번호"].map(lambda n: f"{marks.get(str(n), '')} {n}".strip()),
-        "할 일": df["할 일"],
-        "마감": df["마감일"].map(lambda d: _due_short(d, t)),
-        "상태": df["상태"],
-        "구역": df["구역·설비 ID"].fillna(""),
-    })
-    if owner:
-        v.insert(1, "담당", df["담당자"].fillna("").map(
-            lambda x: ", ".join(n.strip().split()[0] for n in x.replace("/", ",").split(",") if n.strip()) or "공용").values)
-    ev = st.dataframe(v, hide_index=True, width="stretch", key=key,
-                      on_select="rerun", selection_mode=["single-row", "single-cell"],
-                      height=38 + 35 * min(len(v), rows),
-                      column_config={"#": st.column_config.TextColumn(width=36),
-                                     "할 일": st.column_config.TextColumn(width=250),
-                                     "마감": st.column_config.TextColumn(width=52),
-                                     "상태": st.column_config.TextColumn(width=52),
-                                     "구역": st.column_config.TextColumn(width=40),
-                                     "담당": st.column_config.TextColumn(width=48)})
-    sel = ev.selection if ev else None
-    rows = list(sel.rows) if sel and sel.get("rows") else []
-    if not rows and sel and sel.get("cells"):          # 칸(셀)만 눌러도 그 줄로 인식
-        rows = [sel.cells[0][0]]
+    items = []
+    for _, r in df.iterrows():
+        n = str(r["번호"])
+        who = ""
+        if owner:
+            who = ", ".join(x.strip().split()[0] for x in str(r["담당자"] or "").replace("/", ",").split(",")
+                            if x.strip()) or "공용"
+        head = f"{marks.get(n, '')} #{n} · {_due_short(r['마감일'], t)}".strip()
+        tail = " — " + " · ".join(x for x in (who, r["구역·설비 ID"]) if x) if (who or r["구역·설비 ID"]) else ""
+        items.append((n, f"{head}  {_esc(r['할 일'])}{_esc(tail)}"))
+    _wrap_list(items, key, rows)
     pk = f"{key}_pick"
-    if rows and rows[0] < len(df):
-        st.session_state[pk] = str(df.iloc[rows[0]]["번호"])
-    num = st.session_state.get(pk)                       # 선택이 풀려도(다른 곳 클릭) 패널 유지
+    num = st.session_state.get(pk)
     hit = df[df["번호"].astype(str) == num] if num else df.iloc[0:0]
     if hit.empty:
         st.session_state.pop(pk, None)
@@ -133,7 +149,6 @@ def _table(df, t, key, marks, rows=7, owner=False):
 
 def _close(key):
     st.session_state.pop(f"{key}_pick", None)
-    st.session_state.pop(key, None)
 
 
 def _pool_panel(r, t, me, key):
@@ -476,9 +491,14 @@ def _my_record(df, me, t):
     for _, r in done.iterrows():
         mine = segs[segs["_no"] == str(r["번호"])] if not segs.empty else segs
         h = float(mine["시간(h)"].sum()) if not mine.empty else 0.0
+        if len(mine) == 1:
+            m0 = mine.iloc[0]
+            tm = f"{m0['시작']}–{m0['종료']} {h:.1f}h"
+        else:
+            tm = f"{len(mine)}회 {h:.1f}h" if h else ""
         rows.append({"_k": pd.Timestamp(r["완료일"]) + pd.Timedelta(hours=23, minutes=59),
                      "날짜": f"{r['완료일']:%m/%d}", "구분": "✅",
-                     "내용": f"#{r['번호']} {r['할 일']}", "시간": f"{h:.1f}h" if h else "",
+                     "내용": f"#{r['번호']} {r['할 일']}", "시간": tm,
                      "_pick": f"T:{r['번호']}"})
         if not mine.empty:
             segs = segs.drop(mine.index)
@@ -491,21 +511,10 @@ def _my_record(df, me, t):
         st.caption("기록 없음")
         return
     v = pd.DataFrame(rows).sort_values("_k", ascending=False).drop(columns="_k").reset_index(drop=True)
-    st.caption("줄을 누르면 시간 추가·수정, 메모 추가를 할 수 있습니다.")
-    ev = st.dataframe(v, width="stretch", hide_index=True, height=38 + 35 * min(len(v), 15),
-                      key=f"rec_tbl_{st.session_state.get('rec_n', 0)}", on_select="rerun",
-                      selection_mode=["single-row", "single-cell"],
-                      column_order=["날짜", "구분", "내용", "시간"],
-                      column_config={"날짜": st.column_config.TextColumn(width=46),
-                                     "구분": st.column_config.TextColumn(width=40),
-                                     "내용": st.column_config.TextColumn(width=250),
-                                     "시간": st.column_config.TextColumn(width=140)})
-    sel = ev.selection if ev else None
-    idx = list(sel.rows) if sel and sel.get("rows") else []
-    if not idx and sel and sel.get("cells"):
-        idx = [sel.cells[0][0]]
-    if idx and idx[0] < len(v):
-        st.session_state["rec_pick"] = v.iloc[idx[0]]["_pick"]
+    st.caption("줄을 누르면 시간 추가·수정, 메모 추가를 할 수 있습니다. (저장 후에도 열려 있음 → ✖ 닫기)")
+    items = [(r["_pick"], f"{r['날짜']} {r['구분']}  {_esc(r['내용'])}" + (f"  ·  {r['시간']}" if r["시간"] else ""))
+             for _, r in v.iterrows()]
+    _wrap_list(items, "rec", 15)
     pick = st.session_state.get("rec_pick")
     if pick and pick in set(v["_pick"]):
         _record_editor(pick, df, d, me)
@@ -548,8 +557,18 @@ def _saved(ok, msg):
     st.session_state.today_flash = (ok, msg)
     if ok:
         st.session_state.rec_n = st.session_state.get("rec_n", 0) + 1
-        st.session_state.pop("rec_pick", None)
     st.rerun()
+
+
+def _rec_close():
+    st.session_state.pop("rec_pick", None)
+    st.session_state.rec_n = st.session_state.get("rec_n", 0) + 1
+
+
+def _head(title):
+    h1, h2 = st.columns([5, 2], vertical_alignment="center")
+    h1.markdown(title)
+    h2.button("✖ 닫기", key=f"rec_x_{st.session_state.get('rec_pick')}", on_click=_rec_close, width="stretch")
 
 
 def _record_editor(pick, df, d, me):
@@ -561,7 +580,7 @@ def _record_editor(pick, df, d, me):
             return
         r = hit.iloc[0]
         with st.container(border=True):
-            st.markdown(f"**#{r['번호']} {r['할 일']}**")
+            _head(f"**#{r['번호']} {r['할 일']}**")
             segs_ = _todo_segments(d, key, me)
             if not segs_.empty:
                 st.caption("기록된 작업 시간: " + " · ".join(
@@ -579,10 +598,12 @@ def _record_editor(pick, df, d, me):
             _photo_add(d, r, me, key)
             mine = _todo_segments(d, key, me)
             if not mine.empty:
-                opts = {f"{g['시작']:%m/%d %H:%M}–{g['종료']:%H:%M} ({float(g['시간(h)'] or 0):.1f}h)"
-                        if pd.notna(g["종료"]) else f"{g['시작']:%m/%d %H:%M}– 진행 중": g["로그ID"]
+                opts = {(f"{g['시작']:%m/%d} {ws.t12(g['시작'])}–{ws.t12(g['종료'])} ({float(g['시간(h)'] or 0):.1f}h)"
+                         if pd.notna(g["종료"]) else f"{g['시작']:%m/%d} {ws.t12(g['시작'])}– 진행 중")
+                        + (f" · {str(g['비고'])[:20]}" if g["비고"] else ""): g["로그ID"]
                         for _, g in mine.iterrows()}
-                pick_seg = st.selectbox("기존 작업 시간 수정", ["— 선택 —"] + list(opts), key=f"rseg_{key}")
+                pick_seg = st.selectbox("✏️ 작업 로그 수정 (시간·내용)", ["— 선택 —"] + list(opts),
+                                        index=1 if len(opts) == 1 else 0, key=f"rseg_{key}")
                 if pick_seg in opts:
                     _seg_form(mine[mine["로그ID"] == opts[pick_seg]].iloc[0], t)
             with st.form(f"rec_note_{key}"):
@@ -597,19 +618,20 @@ def _record_editor(pick, df, d, me):
     if log is None or log.empty:
         return
     with st.container(border=True):
+        _head(f"**{log.iloc[0]['WO번호']}**")
         _seg_form(log.iloc[0], t)
 
 
 def _seg_form(g, t):
     key = g["로그ID"]
     with st.form(f"rec_seg_{key}"):
-        st.markdown(f"**⏱ 작업 시간 수정** — {g['WO번호']}")
+        st.markdown(f"**⏱ 작업 로그 수정 (시간·내용)** — {g['WO번호']}")
         day = st.date_input("날짜", value=g["시작"].date(), max_value=t, key=f"gd_{key}")
         c1, c2 = st.columns(2)
         s_t = c1.time_input("시작", value=g["시작"].time(), step=60, format="12h", key=f"gs_{key}")
         end0 = g["종료"] if pd.notna(g["종료"]) else ws.now()
         e_t = c2.time_input("종료", value=end0.time(), step=60, format="12h", key=f"ge_{key}")
-        note = st.text_input("내용", value=g["비고"] or "", key=f"gn_{key}")
+        note = st.text_area("내용", value=g["비고"] or "", height=90, key=f"gn_{key}")
         if st.form_submit_button("💾 수정 저장", type="primary", width="stretch"):
             s_dt, e_dt = datetime.combine(day, s_t), datetime.combine(day, e_t)
             if e_dt < s_dt:
