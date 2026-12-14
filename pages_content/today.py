@@ -6,7 +6,7 @@ import streamlit as st
 
 from pages_content.field_input import _check_pin
 from todo_store import add_note, load_todos, set_assignee, today
-from user_ctx import current_user, is_manager, workers
+from user_ctx import current_user, is_manager, login_role, workers
 import photo_store as ps
 import wo_store as ws
 
@@ -153,7 +153,6 @@ def _close(key):
 
 def _pool_panel(r, t, me, key):
     """팀 공용 — 선택한 일 맡기 (팀장은 담당자 지정)."""
-    from user_ctx import login_role
     actor = _actor() or me
     with st.container(border=True):
         h1, h2 = st.columns([6, 1])
@@ -262,7 +261,6 @@ def show():
                     st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
                     st.rerun()
 
-    from user_ctx import login_role
     if is_manager(login_role()):
         _assign_editor(open_df, t)
 
@@ -390,7 +388,6 @@ def _assign_editor(open_df, t):
 def _team_search(open_df, me, role, t):
     """🔎 다른 사람 담당 일을 내가 처리했을 때 — 찾아서 완료 + 실제 작업자 기록."""
     from todo_store import update_status
-    from user_ctx import login_role
     with st.expander("👥 팀 전체 할 일 — 다른 사람 일을 대신 처리했을 때", key="exp_team", on_change="rerun"):
         c1, c2 = st.columns([1, 2])
         span = c1.segmented_control("기간", ["3일", "7일", "전체"], default="3일", key="ts_span",
@@ -507,16 +504,21 @@ def _my_record(df, me, t):
             rows.append({"_k": r["_k"], "날짜": r["날짜"], "구분": "⏱",
                          "내용": r["할 일"], "시간": f"{r['시작']}–{r['종료']} {r['시간(h)']:.1f}h",
                          "_pick": f"L:{r['_id']}"})
+    if st.session_state.get("rec_for") != me:
+        st.session_state.pop("rec_pick", None)
+        st.session_state.rec_for = me
     if not rows:
         st.caption("기록 없음")
+        if st.session_state.get("rec_pick"):
+            _record_editor(st.session_state.rec_pick, df, d, me)
         return
     v = pd.DataFrame(rows).sort_values("_k", ascending=False).drop(columns="_k").reset_index(drop=True)
-    st.caption("줄을 누르면 시간 추가·수정, 메모 추가를 할 수 있습니다. (저장 후에도 열려 있음 → ✖ 닫기)")
+    st.caption("줄을 누르면 작업 이력 전체와 시간·작업자 수정이 나옵니다. (저장 후에도 열려 있음 → ✖ 닫기)")
     items = [(r["_pick"], f"{r['날짜']} {r['구분']}  {_esc(r['내용'])}" + (f"  ·  {r['시간']}" if r["시간"] else ""))
              for _, r in v.iterrows()]
     _wrap_list(items, "rec", 15)
     pick = st.session_state.get("rec_pick")
-    if pick and pick in set(v["_pick"]):
+    if pick:
         _record_editor(pick, df, d, me)
 
 
@@ -545,14 +547,6 @@ def _photo_add(d, r, me, key):
         st.markdown(f"[{st_} · {when}]({url})")
 
 
-def _todo_segments(d, todo_no, me):
-    if d is None or d["log"].empty:
-        return pd.DataFrame()
-    nos = set(d["wo"][d["wo"]["할일#"] == str(todo_no)]["WO번호"])
-    g = d["log"][d["log"]["WO번호"].isin(nos) & (d["log"]["기록자"] == me)]
-    return g.sort_values("시작")
-
-
 def _saved(ok, msg):
     st.session_state.today_flash = (ok, msg)
     if ok:
@@ -571,41 +565,129 @@ def _head(title):
     h2.button("✖ 닫기", key=f"rec_x_{st.session_state.get('rec_pick')}", on_click=_rec_close, width="stretch")
 
 
+def _span(g):
+    end = ws.t12(g["종료"]) if pd.notna(g["종료"]) else "진행 중"
+    return f"{g['시작']:%m/%d} {ws.t12(g['시작'])}–{end}"
+
+
+def _hours(g):
+    h = pd.to_numeric(g["시간(h)"], errors="coerce")
+    return float(h) if pd.notna(h) else 0.0
+
+
+def _history(segs, me, lead):
+    """해당 할 일의 전체 구간 (기간 선택과 무관, 모든 작업자)."""
+    total = sum(_hours(g) for _, g in segs.iterrows())
+    st.markdown(f"**📋 작업 이력** — {len(segs)}구간 · 합계 {total:.2f}h")
+    if segs.empty:
+        st.caption("기록 없음")
+        return
+    with st.container(height=360 if len(segs) > 5 else "content"):
+        for _, g in segs.iterrows():
+            lock = "" if lead or g["기록자"] == me else " 🔒"
+            note = f"  \n{_esc(g['비고'])}" if g["비고"] else ""
+            st.markdown(f"**{_span(g)}** · {_hours(g):.2f}h · {_esc(g['기록자'])}{lock}{note}")
+
+
+def _seg_picker(segs, pick, me, lead, t):
+    own = segs if lead else segs[segs["기록자"] == me]
+    own = own[own["시작"].notna()]
+    if own.empty:
+        return
+    rows = {g["로그ID"]: g for _, g in own.iterrows()}
+    ids = [""] + list(rows)
+    clicked = pick.split(":", 1)[1] if pick.startswith("L:") else ""
+    index = ids.index(clicked) if clicked in rows else (1 if len(rows) == 1 else 0)
+
+    def label(i):
+        if not i:
+            return "— 선택 —"
+        g = rows[i]
+        return f"{_span(g)} ({_hours(g):.1f}h)" + (f" · {g['기록자']}" if lead else "")
+
+    sel = st.selectbox("✏️ 작업 로그 수정 (시간·내용·작업자)", ids, index=index, format_func=label,
+                       key=f"rseg_{pick}")
+    if sel:
+        _seg_form(rows[sel], t, me, lead)
+
+
+def _time_form(todo_no, title, default_day, me, t):
+    with st.form(f"rec_time_{todo_no}"):
+        st.markdown("**⏱ 작업 시간 추가**")
+        day = st.date_input("날짜", value=default_day, max_value=t, key=f"rd_{todo_no}")
+        c1, c2 = st.columns(2)
+        s_t = c1.time_input("시작", value=_r5(ws.now() - timedelta(hours=1)), step=300, format="12h",
+                            key=f"rs_{todo_no}")
+        e_t = c2.time_input("종료", value=_r5(ws.now()), step=300, format="12h", key=f"re_{todo_no}")
+        note = st.text_input("내용 (선택)", key=f"rn_{todo_no}")
+        if st.form_submit_button("⏱ 시간 저장", type="primary", width="stretch"):
+            _saved(*ws.add_time_to_todo(todo_no, title, me, day, s_t, e_t, note.strip()))
+
+
+def _crew_box(d, wos, me, lead, wo_key):
+    """👷 작업지시서의 작업자(Q열) 추가·제거."""
+    if wos.empty:
+        return
+    st.markdown("**👷 작업자**")
+    nos = wos["WO번호"].tolist()
+    n = st.session_state.get("rec_n", 0)
+    wo_no = wo_key if wo_key in nos else nos[-1]
+    if len(nos) > 1:
+        wo_no = st.selectbox("작업지시서", nos, index=nos.index(wo_no), key=f"cw_{wo_key or nos[0]}_{n}")
+    w = wos[wos["WO번호"] == wo_no].iloc[0]
+    cur = ws.split_names(w["작업자"])
+    logged = set(d["log"][d["log"]["WO번호"] == wo_no]["기록자"])
+    if not lead and me not in logged | set(cur) | {w["책임자"]}:
+        st.caption(f"작업자: {', '.join(cur) or '-'} (본인이 참여한 작업만 변경 가능)")
+        return
+    names = list(dict.fromkeys(_names() + cur))
+    with st.form(f"crew_{wo_no}_{n}"):
+        who = st.multiselect("함께 작업한 사람", names, default=cur, key=f"cm_{wo_no}_{n}")
+        st.caption("인원·인시는 시트가 자동 계산합니다." + ("" if lead else " 제거는 팀장만 가능합니다."))
+        if st.form_submit_button("👷 작업자 저장", width="stretch"):
+            if who == cur:
+                st.info("변경 내용이 없습니다.")
+            else:
+                _saved(*ws.set_crew(wo_no, who, _actor() or me, lead))
+
+
 def _record_editor(pick, df, d, me):
     kind, key = pick.split(":", 1)
     t = today()
+    if d is None:
+        return
+    wo_all, log_all = d["wo"], d["log"]
+    lead = is_manager(login_role())
+    who = _actor() or me
     if kind == "T":
-        hit = df[df["번호"].astype(str) == key]
+        todo_no, wo_key = key, ""
+    else:
+        hit = log_all[log_all["로그ID"] == key]
         if hit.empty:
             return
-        r = hit.iloc[0]
-        with st.container(border=True):
+        wo_key = hit.iloc[0]["WO번호"]
+        w = wo_all[wo_all["WO번호"] == wo_key]
+        todo_no = w.iloc[0]["할일#"] if not w.empty else ""
+    wos = wo_all[wo_all["할일#"] == str(todo_no)] if todo_no else wo_all[wo_all["WO번호"] == wo_key]
+    nos = set(wos["WO번호"]) or {wo_key}
+    segs = log_all[log_all["WO번호"].isin(nos) & log_all["시작"].notna()].sort_values("시작")
+    hit = df[df["번호"].astype(str) == str(todo_no)] if todo_no else df.iloc[0:0]
+    r = None if hit.empty else hit.iloc[0]
+    if kind == "T" and r is None:
+        return
+    with st.container(border=True):
+        if r is not None:
             _head(f"**#{r['번호']} {r['할 일']}**")
-            segs_ = _todo_segments(d, key, me)
-            if not segs_.empty:
-                st.caption("기록된 작업 시간: " + " · ".join(
-                    f"{g['시작']:%m/%d} {ws.t12(g['시작'])}–{ws.t12(g['종료']) if pd.notna(g['종료']) else '진행 중'}"
-                    for _, g in segs_.iterrows()))
-            with st.form(f"rec_time_{key}"):
-                st.markdown("**⏱ 작업 시간 추가**")
-                day = st.date_input("날짜", value=min(r["완료일"] or t, t), max_value=t, key=f"rd_{key}")
-                c1, c2 = st.columns(2)
-                s_t = c1.time_input("시작", value=_r5(ws.now() - timedelta(hours=1)), step=300, format="12h", key=f"rs_{key}")
-                e_t = c2.time_input("종료", value=_r5(ws.now()), step=300, format="12h", key=f"re_{key}")
-                note = st.text_input("내용 (선택)", key=f"rn_{key}")
-                if st.form_submit_button("⏱ 시간 저장", type="primary", width="stretch"):
-                    _saved(*ws.add_time_to_todo(r["번호"], r["할 일"], me, day, s_t, e_t, note.strip()))
+        else:
+            _head(f"**{wo_key}**")
+        _history(segs, who, lead)
+        _seg_picker(segs, pick, who, lead, t)
+        if r is not None:
+            default_day = min(r["완료일"] or t, t) if kind == "T" else t
+            _time_form(r["번호"], r["할 일"], default_day, me, t)
+        _crew_box(d, wos, who, lead, wo_key)
+        if kind == "T":
             _photo_add(d, r, me, key)
-            mine = _todo_segments(d, key, me)
-            if not mine.empty:
-                opts = {(f"{g['시작']:%m/%d} {ws.t12(g['시작'])}–{ws.t12(g['종료'])} ({float(g['시간(h)'] or 0):.1f}h)"
-                         if pd.notna(g["종료"]) else f"{g['시작']:%m/%d} {ws.t12(g['시작'])}– 진행 중")
-                        + (f" · {str(g['비고'])[:20]}" if g["비고"] else ""): g["로그ID"]
-                        for _, g in mine.iterrows()}
-                pick_seg = st.selectbox("✏️ 작업 로그 수정 (시간·내용)", ["— 선택 —"] + list(opts),
-                                        index=1 if len(opts) == 1 else 0, key=f"rseg_{key}")
-                if pick_seg in opts:
-                    _seg_form(mine[mine["로그ID"] == opts[pick_seg]].iloc[0], t)
             with st.form(f"rec_note_{key}"):
                 memo = st.text_input("📝 메모 추가 (비고에 덧붙임)", key=f"rm_{key}")
                 if st.form_submit_button("📝 메모 저장", width="stretch"):
@@ -613,30 +695,27 @@ def _record_editor(pick, df, d, me):
                         st.error("메모 내용을 입력하세요.")
                     else:
                         _saved(*add_note(int(r["_row"]), r["번호"], me, memo, r["비고"]))
-        return
-    log = d["log"][d["log"]["로그ID"] == key] if d is not None else None
-    if log is None or log.empty:
-        return
-    with st.container(border=True):
-        _head(f"**{log.iloc[0]['WO번호']}**")
-        _seg_form(log.iloc[0], t)
 
 
-def _seg_form(g, t):
+def _seg_form(g, t, me, lead):
     key = g["로그ID"]
-    with st.form(f"rec_seg_{key}"):
-        st.markdown(f"**⏱ 작업 로그 수정 (시간·내용)** — {g['WO번호']}")
-        day = st.date_input("날짜", value=g["시작"].date(), max_value=t, key=f"gd_{key}")
+    n = st.session_state.get("rec_n", 0)
+    k = f"{key}_{n}"
+    end0 = g["종료"] if pd.notna(g["종료"]) else ws.now()
+    names = list(dict.fromkeys(_names() + [g["기록자"]]))
+    with st.form(f"rec_seg_{k}"):
+        st.markdown(f"**⏱ 작업 로그 수정** — {g['WO번호']}")
+        day = st.date_input("날짜", value=g["시작"].date(), max_value=t, key=f"gd_{k}")
         c1, c2 = st.columns(2)
-        s_t = c1.time_input("시작", value=g["시작"].time(), step=60, format="12h", key=f"gs_{key}")
-        end0 = g["종료"] if pd.notna(g["종료"]) else ws.now()
-        e_t = c2.time_input("종료", value=end0.time(), step=60, format="12h", key=f"ge_{key}")
-        note = st.text_area("내용", value=g["비고"] or "", height=90, key=f"gn_{key}")
+        s_t = c1.time_input("시작", value=g["시작"].time(), step=60, format="12h", key=f"gs_{k}")
+        e_t = c2.time_input("종료", value=end0.time(), step=60, format="12h", key=f"ge_{k}")
+        worker = st.selectbox("작업자(기록자)", names, index=names.index(g["기록자"]), key=f"gw_{k}")
+        note = st.text_area("내용", value=g["비고"] or "", height=90, key=f"gn_{k}")
         if st.form_submit_button("💾 수정 저장", type="primary", width="stretch"):
             s_dt, e_dt = datetime.combine(day, s_t), datetime.combine(day, e_t)
             if e_dt < s_dt:
                 e_dt += timedelta(days=1)
-            _saved(*ws.edit_segment(key, s_dt, e_dt, note.strip()))
+            _saved(*ws.edit_segment(key, s_dt, e_dt, note.strip(), worker=worker, actor=me, lead=lead))
 
 
 def team_status():

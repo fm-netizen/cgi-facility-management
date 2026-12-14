@@ -593,8 +593,8 @@ def add_time_to_todo(todo_no, title, worker, day, start, end, note=""):
     return ok, msg
 
 
-def edit_segment(log_id, start, end, note=None):
-    """작업 로그 1줄의 시작·종료(·내용) 수정."""
+def edit_segment(log_id, start, end, note=None, worker=None, actor=None, lead=True):
+    """작업 로그 1줄의 시작·종료(·내용·기록자) 수정. lead=False면 actor 본인 구간만."""
     try:
         d = load_all()
         ss = _ss()
@@ -608,11 +608,55 @@ def edit_segment(log_id, start, end, note=None):
             clear_cache()
             return False, "기록 위치가 바뀌었습니다. 새로고침 후 다시 시도하세요."
         row = ids.index(log_id) + 1
+        cur = (ws_log.row_values(row) + [""] * len(LOG_COLS))[:len(LOG_COLS)]
+        before = _txt(cur[2])
+        if not lead and before != actor:
+            return False, "본인 기록만 수정할 수 있습니다."
         ups = [(f"D{row}:E{row}", [[fmt_dt(start), fmt_dt(end)]]), (f"G{row}", [["수정"]])]
+        msg = f"⏱ {start:%m/%d} {t12(start)}–{t12(end)} 수정 저장"
+        if worker and worker != before:
+            change = f"{now().month}/{now().day} 작업자 변경 {before}→{worker}"
+            base = _txt(cur[7]) if note is None else note
+            note = f"{base} / {change}" if base else change
+            ups.append((f"C{row}", [[worker]]))
+            msg += f" · 작업자 {before}→{worker}"
         if note is not None:
             ups.append((f"H{row}", [[note]]))
         _write(ws_log, ups)
         clear_cache()
-        return True, f"⏱ {start:%m/%d %H:%M}–{end:%H:%M} 수정 저장"
+        return True, msg
     except Exception as ex:
         return False, f"수정 실패: {ex}"
+
+
+def split_names(text):
+    return [x.strip() for x in str(text or "").split(",") if x.strip()]
+
+
+def set_crew(wo_no, names, actor, lead):
+    """작업지시서 Q열(작업자)만 저장. R 인원·S 인시는 시트 수식이 계산하므로 쓰지 않음.
+    lead=False면 참여한 작업에 동료를 추가하는 것만 가능."""
+    try:
+        d = load_all()
+        ss = _ss()
+        if d is None or ss is None:
+            return False, "Sheets 미연결"
+        ws_wo = ss.worksheet(SHEET_WO)
+        ids = ws_wo.col_values(1)
+        if wo_no not in ids:
+            clear_cache()
+            return False, "WO 위치가 바뀌었습니다. 새로고침 후 다시 시도하세요."
+        row = ids.index(wo_no) + 1
+        cur = (ws_wo.row_values(row) + [""] * len(WO_COLS))[:len(WO_COLS)]
+        before = split_names(cur[WO_COLS.index("작업자")])
+        if not lead:
+            logged = set(d["log"][d["log"]["WO번호"] == wo_no]["기록자"])
+            if actor not in logged | set(before) | {_txt(cur[WO_COLS.index("책임자")])}:
+                return False, "본인이 참여한 작업만 변경할 수 있습니다."
+            if set(before) - set(names):
+                return False, "작업자 제거는 팀장만 할 수 있습니다."
+        _write(ws_wo, [(f"Q{row}", [[", ".join(names)]])])
+        clear_cache()
+        return True, f"👷 {wo_no} 작업자 저장: {', '.join(names) or '-'}"
+    except Exception as ex:
+        return False, f"작업자 저장 실패: {ex}"
