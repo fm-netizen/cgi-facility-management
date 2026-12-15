@@ -1,4 +1,5 @@
 """🗓 오늘 — 내 할 일 + 팀 공용 + 긴급. 팀장은 배정·팀 현황 추가."""
+import calendar
 from datetime import datetime, timedelta
 
 import pandas as pd
@@ -11,6 +12,7 @@ import photo_store as ps
 import wo_store as ws
 
 LEAD_TAG = "[팀장 요청]"
+PAGE = 10   # 목록은 10개씩
 
 
 def _due_txt(d, t):
@@ -32,6 +34,26 @@ def _due_short(d, t):
     if d == t:
         return "🟡오늘"
     return f"{d:%m/%d}"
+
+
+SPANS = ["오늘", "이번 주", "이번 달"]
+
+
+def _span_end(span, t):
+    """기간의 마지막 날: 오늘 / 이번 주(일요일) / 이번 달(말일)."""
+    if span == "이번 주":
+        return t + timedelta(days=6 - t.weekday())
+    if span == "이번 달":
+        return t.replace(day=calendar.monthrange(t.year, t.month)[1])
+    return t
+
+
+def _span_start(span, t):
+    if span == "이번 주":
+        return t - timedelta(days=t.weekday())
+    if span == "이번 달":
+        return t.replace(day=1)
+    return t
 
 
 def _mine(df, me):
@@ -112,19 +134,47 @@ def _set_pick(pk, value):
     st.session_state[pk] = value
 
 
-def _wrap_list(items, key, rows, per=64, cap=640):
-    """한 줄 = 버튼 1개(내용이 길면 줄바꿈). 눌린 id를 {key}_pick에 저장. 칸 높이는 고정, 넘치면 스크롤."""
+def _wrap_list(items, key, rows=PAGE, pkey=None):
+    """한 줄 = 버튼 1개(내용이 길면 줄바꿈). 눌린 id를 {pkey or key}_pick에 저장."""
     st.markdown(_WRAP_CSS, unsafe_allow_html=True)
-    pk = f"{key}_pick"
-    with st.container(height=min(len(items), rows) * per + 8 if len(items) * per < cap else cap, key=f"wl_{key}"):
+    pk = f"{pkey or key}_pick"
+    with st.container(key=f"wl_{key}"):   # 목록은 최대 10줄이라 높이 고정·스크롤 없이 그대로 표시
         for i, label in items:
             st.button(label, key=f"{key}_b_{i}", width="stretch",
                       type="primary" if st.session_state.get(pk) == i else "secondary",
                       on_click=_set_pick, args=(pk, i))
 
 
-def _table(df, t, key, marks, rows=7, owner=False):
-    """한 줄 = 할 일 1건(내용 줄바꿈 표시). 줄을 누르면 아래에 작업 버튼이 나옴. 선택된 행(Series) 반환."""
+def _page_of(items, key, pkey, offset=0):
+    """items를 10개씩 쪽으로 나눠 표시 (쪽 선택: 1–10 · 11–20 …). 한 쪽이면 선택칸 없이 바로 표시."""
+    pages = (len(items) + PAGE - 1) // PAGE
+    idx = 0
+    if pages > 1:
+        labels = [f"{offset + i * PAGE + 1}–{offset + min((i + 1) * PAGE, len(items))}" for i in range(pages)]
+        pick = st.segmented_control("쪽", labels, default=labels[0], key=f"pg_{key}",
+                                    label_visibility="collapsed") or labels[0]
+        idx = labels.index(pick)
+    chunk = items[idx * PAGE:(idx + 1) * PAGE]
+    _wrap_list(chunk, f"{key}_p", PAGE, pkey=pkey)
+
+
+def _paged_list(items, key, fold=False):
+    """fold=True: 앞 10개는 바로 보이고 나머지는 접어 둠(펼치면 10개씩). 단, expander 안에서는 쓸 수 없음.
+    fold=False: 10개씩 쪽 선택. 눌린 id는 {key}_pick에 저장."""
+    if not items:
+        return
+    if not fold:
+        _page_of(items, key, key)
+        return
+    _wrap_list(items[:PAGE], key, PAGE, pkey=key)
+    rest = items[PAGE:]
+    if rest:
+        with st.expander(f"▼ 나머지 {len(rest)}건 (10개씩)", key=f"exp_{key}_rest", on_change="rerun"):
+            _page_of(rest, f"{key}_r", key, offset=PAGE)
+
+
+def _table(df, t, key, marks, rows=7, owner=False, fold=False):
+    """한 줄 = 할 일 1건(내용 줄바꿈 표시), 10개씩. 줄을 누르면 아래에 작업 버튼이 나옴. 선택된 행(Series) 반환."""
     if df.empty:
         return None
     items = []
@@ -137,7 +187,7 @@ def _table(df, t, key, marks, rows=7, owner=False):
         head = f"{marks.get(n, '')} #{n} · {_due_short(r['마감일'], t)}".strip()
         tail = " — " + " · ".join(x for x in (who, r["구역·설비 ID"]) if x) if (who or r["구역·설비 ID"]) else ""
         items.append((n, f"{head}  {_esc(r['할 일'])}{_esc(tail)}"))
-    _wrap_list(items, key, rows)
+    _paged_list(items, key, fold=fold)
     pk = f"{key}_pick"
     num = st.session_state.get(pk)
     hit = df[df["번호"].astype(str) == num] if num else df.iloc[0:0]
@@ -222,13 +272,12 @@ def show():
     lead_wait = unassigned & open_df["비고"].str.contains(LEAD_TAG, regex=False)
 
     mine = _sort_mine(open_df[_mine(open_df, me)], t)
-    mine_now = mine[mine["마감일"].map(lambda d: d is None or d <= t + timedelta(days=3))
-                    | (mine["상태"] == "진행 중")]
+    mine_now = mine[mine["마감일"].map(lambda d: d is not None and d <= t) | (mine["상태"] == "진행 중")]
     pool = _sort(open_df[unassigned & ~lead_wait & (soon | urgent)], t)
     emerg = open_df[urgent]
 
     c = st.columns(4)
-    c[0].metric("내 할 일 (3일 내)", f"{len(mine_now)}건")
+    c[0].metric("내 할 일 (오늘)", f"{len(mine_now)}건")
     c[1].metric("지연", f"{int(mine['마감일'].map(lambda d: d is not None and d < t).sum())}건")
     c[2].metric("팀 공용 (7일 내)", f"{len(pool)}건")
     c[3].metric("🚨 긴급 진행", f"{len(emerg)}건")
@@ -265,31 +314,32 @@ def show():
         _assign_editor(open_df, t)
 
     marks = _wo_marks()
-    st.subheader(f"👤 내 할 일 ({len(mine_now)})")
+    st.subheader(f"👤 내 할 일 — 오늘 ({len(mine_now)})")
     if mine_now.empty:
-        st.caption("3일 내 할 일 없음")
+        st.caption("오늘 할 일 없음 (마감 지난 일·오늘 마감·진행 중 기준)")
     else:
         st.caption("줄(아무 칸)을 누르면 작업 화면이 열립니다 · 🟢 작업 중 · ⏸ 일시정지")
-        sel = _table(mine_now, t, "tbl_mine", marks, rows=7)
+        sel = _table(mine_now, t, "tbl_mine", marks, fold=True)
         if sel is not None:
             _enter(sel, me, "tbl_mine")
     rest = len(mine) - len(mine_now)
     if rest > 0:
-        with st.expander(f"이후 예정 {rest}건", key="exp_later", on_change="rerun"):
-            sel = _table(mine[~mine.index.isin(mine_now.index)], t, "tbl_later", marks, rows=5)
+        with st.expander(f"이후 예정 {rest}건 (마감 전·기한 없음)", key="exp_later", on_change="rerun"):
+            sel = _table(mine[~mine.index.isin(mine_now.index)], t, "tbl_later", marks)
             if sel is not None:
                 _enter(sel, me, "tbl_later")
 
-    with st.expander(f"👥 팀 공용 — 먼저 맡는 사람 ({len(pool)})", key="exp_pool", on_change="rerun"):
+    with st.expander(f"✋ 팀 공용 — 먼저 맡는 사람 ({len(pool)})", key="exp_pool", on_change="rerun"):
         if pool.empty:
             st.caption("없음")
         else:
-            sel = _table(pool, t, "tbl_pool", marks, rows=5)
+            sel = _table(pool, t, "tbl_pool", marks)
             if sel is not None:
                 _pool_panel(sel, t, me, "tbl_pool")
 
     _team_search(open_df, me, role, t)
     _my_record(df, me, t)
+    _team_done(df, role, t)
 
 
 TEST_TAGS = ("[테스트]", "(테스트)")
@@ -388,18 +438,18 @@ def _assign_editor(open_df, t):
 def _team_search(open_df, me, role, t):
     """🔎 다른 사람 담당 일을 내가 처리했을 때 — 찾아서 완료 + 실제 작업자 기록."""
     from todo_store import update_status
-    with st.expander("👥 팀 전체 할 일 — 다른 사람 일을 대신 처리했을 때", key="exp_team", on_change="rerun"):
-        c1, c2 = st.columns([1, 2])
-        span = c1.segmented_control("기간", ["3일", "7일", "전체"], default="3일", key="ts_span",
-                                    label_visibility="collapsed") or "3일"
-        q = c2.text_input("검색", key="ts_q", label_visibility="collapsed",
-                          placeholder="🔍 #번호·내용·구역·담당자")
+    with st.expander("👥 팀 전체 할 일 (내 것 제외) — 다른 사람 일을 대신 처리했을 때", key="exp_team",
+                     on_change="rerun"):
+        span = st.segmented_control("기간", SPANS, default="오늘", key="ts_span",
+                                    label_visibility="collapsed") or "오늘"
+        q = st.text_input("검색", key="ts_q", label_visibility="collapsed",
+                          placeholder="🔍 #번호·내용·구역·담당자 (검색하면 기간과 상관없이 전체에서 찾음)")
         others = _visible(open_df[~_mine(open_df, me)], login_role())
-        if span != "전체":
-            end = t + timedelta(days=2 if span == "3일" else 6)
+        if not q.strip():
+            end = _span_end(span, t)
             others = others[others["마감일"].map(lambda d: d is not None and d <= end)
                             | (others["상태"] == "진행 중")]
-        if q.strip():
+        else:
             k = q.strip().lstrip("#").lower()
             hay = (others["번호"].astype(str) + " " + others["할 일"] + " " + others["구역·설비 ID"].fillna("")
                    + " " + others["담당자"].fillna("")).str.lower()
@@ -409,7 +459,7 @@ def _team_search(open_df, me, role, t):
         if others.empty:
             st.caption("해당 기간 할 일 없음")
             return
-        r = _table(others, t, "tbl_team", {}, rows=5, owner=True)
+        r = _table(others, t, "tbl_team", {}, owner=True)
         if r is None:
             return
         names = _names() or [me]
@@ -516,10 +566,44 @@ def _my_record(df, me, t):
     st.caption("줄을 누르면 작업 이력 전체와 시간·작업자 수정이 나옵니다. (저장 후에도 열려 있음 → ✖ 닫기)")
     items = [(r["_pick"], f"{r['날짜']} {r['구분']}  {_esc(r['내용'])}" + (f"  ·  {r['시간']}" if r["시간"] else ""))
              for _, r in v.iterrows()]
-    _wrap_list(items, "rec", 15)
+    _paged_list(items, "rec", fold=True)
     pick = st.session_state.get("rec_pick")
     if pick:
         _record_editor(pick, df, d, me)
+
+
+def _doers(r):
+    """완료 건의 실제 작업자(첫 이름만): 비고의 '작업자: …' 우선, 없으면 담당자."""
+    import re
+    m = re.search(r"작업자: ([^/(]+)", str(r["비고"] or ""))
+    raw = m.group(1) if m else str(r["담당자"] or "")
+    names = [x.strip().split()[0] for x in raw.replace("/", ",").split(",") if x.strip()]
+    return ", ".join(dict.fromkeys(names)) or "-"
+
+
+def _team_done(df, role, t):
+    """✅ 팀 전체 한 일 — 기간(오늘·이번 주·이번 달) 완료 건, 작업자 표시. 읽기 전용, 10개씩."""
+    with st.expander("✅ 팀 전체 한 일", key="exp_team_done", on_change="rerun"):
+        span = st.segmented_control("기간", SPANS, default="오늘", key="td_span",
+                                    label_visibility="collapsed") or "오늘"
+        since, end = _span_start(span, t), t
+        done = df[(df["상태"] == "완료") & df["완료일"].map(lambda d: d is not None and since <= d <= end)]
+        done = _visible(done[~done["할 일"].map(is_test)], role)
+        done = done.sort_values(["완료일", "번호"], ascending=[False, False])
+        st.caption(f"{len(done)}건 ({since:%m/%d}~{end:%m/%d})")
+        if done.empty:
+            st.caption("완료한 일 없음")
+            return
+        lines = [f"{r['완료일']:%m/%d} ✅ **#{r['번호']}** {_esc(r['할 일'])} — {_esc(_doers(r))}"
+                 for _, r in done.iterrows()]
+        pages = (len(lines) + PAGE - 1) // PAGE
+        idx = 0
+        if pages > 1:
+            labels = [f"{i * PAGE + 1}–{min((i + 1) * PAGE, len(lines))}" for i in range(pages)]
+            idx = labels.index(st.segmented_control("쪽", labels, default=labels[0], key="pg_team_done",
+                                                    label_visibility="collapsed") or labels[0])
+        for line in lines[idx * PAGE:(idx + 1) * PAGE]:
+            st.markdown(line)
 
 
 def _r5(dt):
