@@ -359,7 +359,7 @@ def _visible(df, role):
     w = workers()
     leads = set(w[w["역할"].map(is_manager)]["이름"]) if w is not None else set()
     by_lead = df["담당자"].fillna("").map(
-        lambda s: any(x.strip() in leads for x in s.replace("/", ",").split(",")))
+        lambda s: any(x.strip() in leads for x in s.replace("/", ",").split(","))).astype(bool)   # 빈 목록이면 문자열형이 되어 오류
     return df[~by_lead & ~df["프로젝트/구분"].fillna("").str.startswith("행정")]
 
 
@@ -512,7 +512,7 @@ def _my_record(df, me, t):
     since = t - timedelta(days={"오늘": 0, "7일": 6, "30일": 29}[span])
 
     done = df[(df["상태"] == "완료") & df["완료일"].map(lambda d: d is not None and d >= since)]
-    done = done[_by_me(done, me) & ~done["할 일"].map(is_test)].sort_values("완료일", ascending=False)
+    done = done[_by_me(done, me) & ~done["할 일"].map(is_test).astype(bool)].sort_values("완료일", ascending=False)
 
     segs = pd.DataFrame()
     d = ws.load_all()
