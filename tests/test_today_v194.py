@@ -123,7 +123,25 @@ def test_pick_from_rest_page_opens_work_screen():
 def test_my_today_excludes_later_and_labels():
     at = _run()
     assert any("내 할 일 — 오늘 (25)" in s.value for s in at.subheader)
-    assert any("이후 예정 3건" in e.label for e in at.expander)
+    assert not any("이후 예정" in e.label for e in at.expander)           # v1.9.8: 접기 영역 삭제
+
+
+def test_v198_no_pool_section_three_metrics_and_team_title():
+    for role, me in (("팀장", "Sung Kang"), ("작업자", "Jay Choi")):
+        at = _run(role=role, me=me)
+        assert not any("팀 공용" in e.label or "먼저 맡는" in e.label for e in at.expander)
+        assert [m.label for m in at.metric] == ["내 할 일 (오늘)", "지연", "🚨 긴급 진행"]
+        assert [e.label for e in at.expander if "팀 전체 할 일" in e.label] == ["👥 팀 전체 할 일 (내 것 제외)"]
+        assert not any(b.key and b.key.startswith(("tbl_pool", "tbl_later")) for b in at.button)
+
+
+def test_v198_team_fold_still_completes_for_others():
+    at = _run()
+    assert len(_btns(at, "tbl_team_p_b_")) == 4                      # 처리 완료 기능(줄 선택→폼) 유지
+    _btns(at, "tbl_team_p_b_")[0].click()
+    at.run()
+    assert not at.exception
+    assert any("처리 완료" in b.label for b in at.button)
 
 
 def test_team_todo_default_today_and_spans():

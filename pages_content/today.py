@@ -1,4 +1,4 @@
-"""🗓 오늘 — 내 할 일 + 팀 공용 + 긴급. 팀장은 배정·팀 현황 추가."""
+"""🗓 오늘 — 반복 업무 + 내 할 일 + 팀 전체 할 일(대신 처리) + 한 일. 팀장은 배정·팀 현황 추가."""
 import calendar
 from datetime import datetime, timedelta
 
@@ -88,7 +88,7 @@ def _names():
 
 
 def _assign_box(r, actor):
-    """팀장 전용 — 담당자 지정·변경 (공용 일 배정, 재배정)."""
+    """팀장 전용 — 담당자 지정·변경 (작업 화면에서 사용)."""
     names = _names()
     cur = [x.strip() for x in str(r["담당자"] or "").replace("/", ",").split(",") if x.strip() in names]
     a1, a2 = st.columns([3, 1])
@@ -201,25 +201,6 @@ def _close(key):
     st.session_state.pop(f"{key}_pick", None)
 
 
-def _pool_panel(r, t, me, key):
-    """팀 공용 — 선택한 일 맡기 (팀장은 담당자 지정)."""
-    actor = _actor() or me
-    with st.container(border=True):
-        h1, h2 = st.columns([6, 1])
-        meta = [x for x in (r["긴급도"], _due_txt(r["마감일"], t), r["상태"], r["구역·설비 ID"]) if x]
-        h1.markdown(f"**#{r['번호']} {r['할 일']}**  \n" + " · ".join(meta))
-        h2.button("✖ 닫기", key=f"x_{key}", on_click=_close, args=(key,), width="stretch")
-        label = "✋ 내가 맡기" if actor == me else f"✋ {me}에게 맡기기 (팀장 대리)"
-        if st.button(label, key=f"c_{r['번호']}", width="stretch", type="primary"):
-            note = "담당 맡음" if actor == me else f"담당 지정 → {me} (팀장 대리)"
-            ok, msg = set_assignee(int(r["_row"]), me, note, actor, r["비고"], number=r["번호"])
-            st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
-            _close(key)
-            st.rerun()
-        if is_manager(login_role()):
-            _assign_box(r, actor)
-
-
 def _enter(r, me, key):
     """내 할 일 줄 선택 → 작업 화면."""
     from pages_content import focus
@@ -268,7 +249,6 @@ def show():
         st.warning("⚠️ 할 일 관리표를 불러올 수 없습니다.")
         return
     open_df = df[df["상태"] != "완료"].copy()
-    soon = open_df["마감일"].map(lambda d: d is not None and d <= t + timedelta(days=7))
     urgent = open_df["긴급도"].str.startswith(("P1", "P2"))
     unassigned = open_df["담당자"].str.strip() == ""
     lead_wait = unassigned & open_df["비고"].str.contains(LEAD_TAG, regex=False)
@@ -276,14 +256,12 @@ def show():
     mine = _sort_mine(open_df[_mine(open_df, me)], t)
     mine_now = mine[(mine["마감일"].map(lambda d: d is not None and d <= t).astype(bool)
                     | (mine["상태"] == "진행 중"))]
-    pool = _sort(open_df[unassigned & ~lead_wait & (soon | urgent)], t)
     emerg = open_df[urgent]
 
-    c = st.columns(4)
+    c = st.columns(3)
     c[0].metric("내 할 일 (오늘)", f"{len(mine_now)}건")
     c[1].metric("지연", f"{int(mine['마감일'].map(lambda d: d is not None and d < t).sum())}건")
-    c[2].metric("팀 공용 (7일 내)", f"{len(pool)}건")
-    c[3].metric("🚨 긴급 진행", f"{len(emerg)}건")
+    c[2].metric("🚨 긴급 진행", f"{len(emerg)}건")
 
     if st.button("➕ 등록 (고장·할 일·사후 기록)", type="primary", width="stretch"):
         st.session_state.page = "register"
@@ -325,21 +303,6 @@ def show():
         sel = _table(mine_now, t, "tbl_mine", marks, fold=True)
         if sel is not None:
             _enter(sel, me, "tbl_mine")
-    rest = len(mine) - len(mine_now)
-    if rest > 0:
-        with st.expander(f"이후 예정 {rest}건 (마감 전·기한 없음)", key="exp_later", on_change="rerun"):
-            sel = _table(mine[~mine.index.isin(mine_now.index)], t, "tbl_later", marks)
-            if sel is not None:
-                _enter(sel, me, "tbl_later")
-
-    with st.expander(f"✋ 팀 공용 — 먼저 맡는 사람 ({len(pool)})", key="exp_pool", on_change="rerun"):
-        if pool.empty:
-            st.caption("없음")
-        else:
-            sel = _table(pool, t, "tbl_pool", marks)
-            if sel is not None:
-                _pool_panel(sel, t, me, "tbl_pool")
-
     _team_search(open_df, me, role, t)
     _my_record(df, me, t)
     _team_done(df, role, t)
@@ -441,7 +404,7 @@ def _assign_editor(open_df, t):
 def _team_search(open_df, me, role, t):
     """🔎 다른 사람 담당 일을 내가 처리했을 때 — 찾아서 완료 + 실제 작업자 기록."""
     from todo_store import update_status
-    with st.expander("👥 팀 전체 할 일 (내 것 제외) — 다른 사람 일을 대신 처리했을 때", key="exp_team",
+    with st.expander("👥 팀 전체 할 일 (내 것 제외)", key="exp_team",
                      on_change="rerun"):
         span = st.segmented_control("기간", SPANS, default="오늘", key="ts_span",
                                     label_visibility="collapsed") or "오늘"
