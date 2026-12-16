@@ -1,0 +1,14 @@
+코드	업무	월	화	수	목	금	토	일	평일 시각	주말 시각	지연 표시	활성	비고
+R01	기계실 간편 점검	SeungOh Suh	SeungOh Suh	SeungOh Suh	SeungOh Suh	Jay Choi	Jay Choi	Jay Choi			Y	Y	
+R02	시설·설비 점검, 기록	SeungOh Suh	SeungOh Suh	SeungOh Suh	SeungOh Suh	Jay Choi	Jay Choi	Jay Choi			Y	Y	
+R03	물 검사, 기록	James Heo	James Heo	James Heo	James Heo	James Heo	Jay Choi, Sung Kang	Jay Choi, Sung Kang	09:00 11:00 13:00 15:00 17:00 19:00	09:00 11:00 13:00 15:00 17:00	Y	Y	토·일은 Sung Kang도 함께
+R04	조경/외부 점검, 청소	SeungOh Suh	SeungOh Suh	SeungOh Suh	SeungOh Suh	Jay Choi	Jay Choi	Jay Choi			Y	Y	
+R05	Gym 점검, 청소	SeungOh Suh	SeungOh Suh	SeungOh Suh	SeungOh Suh	Jay Choi	Jay Choi	Jay Choi			N	Y	여유시간에 — 미실시 표시 안 함
+R06	Gym 머신 스크린 청소(야간)	Jay Choi	Sung Kang	Sung Kang	Jay Choi	Jay Choi	Jay Choi	Jay Choi			Y	Y	야간 — 자정을 넘겨도 시작한 날짜에 기록
+R07	이메일 체크	SeungOh Suh, Jay Choi	SeungOh Suh	SeungOh Suh	SeungOh Suh, Jay Choi	Jay Choi	Jay Choi	Jay Choi			Y	Y	
+R08	약품기 점검·리필 — 수영장 클로린	SeungOh Suh	SeungOh Suh	SeungOh Suh	SeungOh Suh	Jay Choi	Jay Choi	Jay Choi			Y	Y	
+R09	약품기 점검·리필 — 수영장 pH down	SeungOh Suh	SeungOh Suh	SeungOh Suh	SeungOh Suh	Jay Choi	Jay Choi	Jay Choi			Y	Y	
+R10	약품기 점검·리필 — 온탕·냉탕 브로민	SeungOh Suh			SeungOh Suh						Y	Y	
+R11	실내 식물 물주기	SeungOh Suh			SeungOh Suh						Y	Y	
+R12	지붕/지붕설비 점검	SeungOh Suh					Jay Choi				Y	Y	필요 시 오늘 화면에서 수동 추가
+R13	조명 점검						Jay Choi				Y	Y	일요일에 하려면 오늘 화면에서 수동 추가

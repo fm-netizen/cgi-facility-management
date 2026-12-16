@@ -296,6 +296,11 @@ def start_work(wo_no, worker):
             if prev is not None and prev["상태"] == "진행 중":
                 _write(ws_wo, [(f"L{prev['_row']}", [["일시정지"]])])
             msgs.append(f"{cur['WO번호']} 자동 일시정지")
+        try:    # v1.9.6: 1인 1작업 — 진행 중인 반복 업무도 자동 일시정지
+            import routine_store
+            msgs += [f"{n} 자동 일시정지" for n in routine_store.pause_running(worker)]
+        except Exception:
+            pass
 
         ws_log = ss.worksheet(SHEET_LOG)
         r = _next_row(ws_log)

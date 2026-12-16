@@ -1,0 +1,435 @@
+"""반복 업무(Routine) — 템플릿 읽기 · 오늘 분 자동 생성 · 시작/일시정지/재개/완료 기록.
+
+시트 탭 (할 일 관리표 파일 안)
+- 🔁 반복 템플릿 : 사용자가 시트에서 직접 만들고 수정 (앱은 읽기만)
+- 🔁 반복 업무   : 앱이 처음 쓸 때 만들고 날짜·코드·회차별 1행씩 기록 (수식 없음, RAW 로 씀)
+
+기존 작업지시서·작업 로그 탭과 수식 열(O·R·S·T·V / F / M·N·O)은 건드리지 않는다.
+시간대는 wo_store.now() (America/New_York) 기준. 예상시간·초과 경고는 없다 — 실제 시간만 기록.
+"""
+import re
+import threading
+from datetime import datetime, timedelta
+
+import streamlit as st
+
+import wo_store as ws
+
+SHEET_TPL = "🔁 반복 템플릿"
+SHEET_REC = "🔁 반복 업무"
+
+TPL_COLS = ["코드", "업무", "월", "화", "수", "목", "금", "토", "일",
+            "평일 시각", "주말 시각", "지연 표시", "활성", "비고"]
+REC_COLS = ["키", "날짜", "코드", "업무", "회차", "예정시각", "대표담당", "상태", "시작", "종료",
+            "소요(분)", "작업자", "구간시작", "사후", "비고", "지연 표시"]
+DAYS = ["월", "화", "수", "목", "금", "토", "일"]
+MISS_AFTER_MIN = 30          # 예정 시각 + 30분 지나도 시작 안 했으면 '미실시'
+
+ST_WAIT, ST_RUN, ST_PAUSE, ST_DONE = "대기", "진행 중", "일시정지", "완료"
+V_DONE, V_MISS, V_GAP = "완료", "미실시", "기록 누락"   # 화면용 상태 구분 (+ 대기·진행 중·일시정지)
+
+_LOCK = threading.Lock()    # 같은 서버 안의 동시 접속에서 생성 중복 방지
+_NCOL = len(REC_COLS)
+
+
+def _col(name):
+    return chr(65 + REC_COLS.index(name))
+
+
+# ── 템플릿 ────────────────────────────────────────────────────
+def parse_times(text):
+    """'09:00 11:00' · '9:00 AM, 1:00 PM' · '0.375'(시트 시간값) → ['09:00', ...]"""
+    s = str(text or "").strip()
+    if not s:
+        return []
+    if re.fullmatch(r"0?\.\d+", s):
+        m = round(float(s) * 1440)
+        return [f"{m // 60:02d}:{m % 60:02d}"]
+    out = []
+    for h, mi, ap in re.findall(r"(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*([AaPp][Mm])?", s):
+        h, mi = int(h), int(mi or 0)
+        if ap:
+            h = h % 12 + (12 if ap.lower() == "p" else 0)
+        if h < 24 and mi < 60:
+            out.append(f"{h:02d}:{mi:02d}")
+    return out
+
+
+def split_owners(text):
+    return [x.strip() for x in re.split(r"[,/;]", str(text or "")) if x.strip()]
+
+
+def _ss():
+    return ws._ss()
+
+
+def load_template():
+    """템플릿 목록. 탭이 없거나 연결 안 되면 None."""
+    try:
+        ss = _ss()
+        if ss is None:
+            return None
+        rows = ss.worksheet(SHEET_TPL).get_all_values()
+    except Exception:
+        return None
+    if not rows:
+        return []
+    head = [str(h).strip() for h in rows[0]]
+    idx = {h: i for i, h in enumerate(head)}
+    if "코드" not in idx:
+        return []
+
+    def cell(r, name):
+        i = idx.get(name)
+        return str(r[i]).strip() if i is not None and i < len(r) else ""
+
+    out = []
+    for r in rows[1:]:
+        code = cell(r, "코드")
+        if not code or cell(r, "활성").upper() in ("N", "NO", "FALSE", "0", "X"):
+            continue
+        out.append({"코드": code, "업무": cell(r, "업무"),
+                    "owners": [split_owners(cell(r, d)) for d in DAYS],
+                    "wk": parse_times(cell(r, "평일 시각")), "we": parse_times(cell(r, "주말 시각")),
+                    "late": cell(r, "지연 표시").upper() not in ("N", "NO", "FALSE", "0")})
+    return out
+
+
+def items_for(tpl, d, only_code=None):
+    """그날(요일) 생성할 항목들. 담당자가 없는 요일은 만들지 않는다."""
+    wd = d.weekday()
+    out = []
+    for t in tpl or []:
+        if only_code and t["코드"] != only_code:
+            continue
+        owners = t["owners"][wd]
+        if not owners and not only_code:
+            continue
+        times = (t["wk"] if wd < 5 else t["we"]) or [""]
+        for n, tm in enumerate(times, start=1):
+            out.append({"키": f"{d:%Y-%m-%d}|{t['코드']}|{n}", "날짜": f"{d:%Y-%m-%d}", "코드": t["코드"],
+                        "업무": t["업무"], "회차": n, "예정시각": tm, "대표담당": ", ".join(owners),
+                        "지연 표시": "Y" if t["late"] else "N"})
+    return out
+
+
+# ── 기록 시트 ─────────────────────────────────────────────────
+def _rec_sheet(create=False):
+    ss = _ss()
+    if ss is None:
+        return None
+    try:
+        return ss.worksheet(SHEET_REC)
+    except Exception:
+        if not create:
+            return None
+    sh = ss.add_worksheet(SHEET_REC, rows=2000, cols=_NCOL)
+    sh.append_rows([REC_COLS], value_input_option="RAW")
+    return sh
+
+
+def _row_vals(r):
+    return (list(r) + [""] * _NCOL)[:_NCOL]
+
+
+def _put(sh, row, updates):
+    sh.batch_update([{"range": f"{_col(k)}{row}", "values": [[v]]} for k, v in updates.items()],
+                    value_input_option="RAW")
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _locate(sh, key):
+    keys = sh.col_values(1)
+    if key not in keys:
+        raise LookupError("기록을 찾지 못했습니다. 새로고침 후 다시 시도하세요.")
+    row = keys.index(key) + 1
+    return row, dict(zip(REC_COLS, _row_vals(sh.row_values(row))))
+
+
+def ensure_today():
+    """그날 첫 접속 시 오늘 요일 항목 생성. (날짜+코드+회차) 중복은 쓰기 직전 재확인으로 막음.
+    접속 없던 날은 소급하지 않는다. 반환: 새로 만든 건수 (템플릿 탭이 없으면 -1)."""
+    d = ws.today()
+    if st.session_state.get("_rt_gen") == d:
+        return 0
+    tpl = load_template()
+    if tpl is None:
+        return -1
+    items = items_for(tpl, d)
+    n = 0
+    if items:
+        with _LOCK:
+            sh = _rec_sheet(create=True)
+            if sh is None:
+                return -1
+            have = set(sh.col_values(1))
+            new = [i for i in items if i["키"] not in have]
+            if new:
+                sh.append_rows([[i.get(c, "") if c not in ("상태",) else ST_WAIT for c in REC_COLS]
+                                for i in new], value_input_option="RAW")
+                n = len(new)
+    st.session_state["_rt_gen"] = d
+    return n
+
+
+def add_manual(code, who):
+    """템플릿 업무를 오늘 분으로 수동 추가 (요일과 무관, 회차 1). 이미 있으면 그대로 둠."""
+    try:
+        tpl = load_template()
+        if not tpl:
+            return False, "반복 템플릿을 읽을 수 없습니다."
+        hit = [t for t in tpl if t["코드"] == code]
+        if not hit:
+            return False, "템플릿에 없는 코드입니다."
+        t = hit[0]
+        d = ws.today()
+        key = f"{d:%Y-%m-%d}|{code}|1"
+        with _LOCK:
+            sh = _rec_sheet(create=True)
+            if sh is None:
+                return False, "Sheets 미연결"
+            if key in set(sh.col_values(1)):
+                return True, f"{code} 은(는) 오늘 이미 있습니다."
+            rec = {"키": key, "날짜": f"{d:%Y-%m-%d}", "코드": code, "업무": t["업무"], "회차": 1,
+                   "예정시각": "", "대표담당": who, "상태": ST_WAIT, "비고": "수동 추가",
+                   "지연 표시": "Y" if t["late"] else "N"}
+            sh.append_rows([[rec.get(c, "") for c in REC_COLS]], value_input_option="RAW")
+        return True, f"➕ {code} {t['업무']} 오늘 분 추가"
+    except Exception as e:
+        return False, f"추가 실패: {e}"
+
+
+def verdict(rec, t=None):
+    """화면 상태: 대기 / 진행 중 / 일시정지 / 완료 / 미실시 / 기록 누락."""
+    t = t or ws.now()
+    d = rec["날짜"]
+    if rec["종료"]:
+        return V_DONE
+    started = bool(rec["시작"])
+    if started:
+        if d < t.date():
+            return V_GAP                      # 시작만 있고 완료 없이 날이 지남
+        return rec["상태"] if rec["상태"] in (ST_RUN, ST_PAUSE) else V_GAP
+    if rec["지연 표시"] == "N":
+        return ST_WAIT                        # Gym 점검·청소: 미실시 표시 안 함
+    if rec["예정시각"]:
+        try:
+            hh, mm = (int(x) for x in rec["예정시각"].split(":"))
+            due = datetime.combine(d, datetime.min.time()) + timedelta(hours=hh, minutes=mm + MISS_AFTER_MIN)
+            if t > due:
+                return V_MISS
+        except ValueError:
+            pass
+    return ST_WAIT
+
+
+def load_records():
+    """오늘 분 + 어제의 미완료 시작 건만 읽음 (날짜 열 하나로 범위를 찾아 그 범위만 읽는다).
+    반환: list[dict] — 시트 행 번호는 '_row', 화면 상태는 '_v'."""
+    sh = _rec_sheet()
+    if sh is None:
+        return []
+    t = ws.now()
+    want = {f"{t.date():%Y-%m-%d}", f"{t.date() - timedelta(days=1):%Y-%m-%d}"}
+    dates = sh.col_values(2)
+    hit = [i + 1 for i, v in enumerate(dates) if str(v).strip()[:10] in want]
+    if not hit:
+        return []
+    a, b = min(hit), max(hit)
+    rows = sh.get(f"A{a}:{_col(REC_COLS[-1])}{b}") or []
+    out, seen = [], set()
+    for i, raw in enumerate(rows):
+        r = dict(zip(REC_COLS, _row_vals(raw)))
+        if not r["키"] or r["키"] in seen:
+            continue                          # 동시 생성으로 생긴 중복 행은 첫 줄만 사용
+        seen.add(r["키"])
+        dt = ws.to_dt(r["날짜"])
+        if dt is None:
+            continue
+        r["날짜"] = dt.date()
+        if r["날짜"] < t.date() and not (r["시작"] and not r["종료"]):
+            continue                          # 어제 건은 '기록 누락'만 다시 보여줌
+        for c in ("시작", "종료", "구간시작"):
+            r[c] = ws.to_dt(r[c])
+        r["소요(분)"] = _num(r["소요(분)"])
+        r["회차"] = int(_num(r["회차"]) or 1)
+        r["_row"] = a + i
+        r["_v"] = verdict(r, t)
+        out.append(r)
+    return out
+
+
+# ── 기록 쓰기 ─────────────────────────────────────────────────
+def _stamp(rec):
+    return rec["업무"] + (f" {rec['예정시각']}" if rec["예정시각"] else "")
+
+
+def _pause_row(sh, row, rec, at, note):
+    mins = rec["소요(분)"] if isinstance(rec["소요(분)"], float) else _num(rec["소요(분)"])
+    seg = ws.to_dt(rec["구간시작"]) if not isinstance(rec["구간시작"], datetime) else rec["구간시작"]
+    if seg:
+        mins += max(0.0, (at - seg).total_seconds() / 60)
+    ups = {"상태": ST_PAUSE, "구간시작": "", "소요(분)": round(mins, 1)}
+    if note:
+        cur = str(rec["비고"] or "")
+        ups["비고"] = f"{cur} / {note}" if cur else note
+    _put(sh, row, ups)
+
+
+def pause_running(who, exclude_key=None, note="다른 작업 시작으로 자동 일시정지"):
+    """who 의 진행 중 반복 업무를 모두 일시정지. 일시정지한 업무명 목록 반환."""
+    names = []
+    try:
+        sh = _rec_sheet()
+        if sh is None:
+            return names
+        t = ws.now()
+        for r in load_records():
+            if r["작업자"] == who and r["상태"] == ST_RUN and r["키"] != exclude_key and not r["종료"]:
+                _pause_row(sh, r["_row"], r, t, note)
+                names.append(_stamp(r))
+    except Exception:
+        pass
+    return names
+
+
+def _pause_open_wo(who):
+    """who 가 열어 둔 일반 작업(WO) 구간을 '자동전환'으로 일시정지."""
+    d = ws.load_all()
+    if d is None:
+        return None
+    seg = ws.open_segment(d["log"], who)
+    if seg is None:
+        return None
+    ok, _ = ws.pause_work(seg["WO번호"], who, reason="반복 업무 시작으로 자동 일시정지", how="자동전환")
+    return seg["WO번호"] if ok else None
+
+
+def start(key, who):
+    """시작 또는 재개. 1인 1작업: 이 사람의 다른 진행 중 작업은 자동 일시정지."""
+    try:
+        sh = _rec_sheet()
+        if sh is None:
+            return False, "Sheets 미연결"
+        row, rec = _locate(sh, key)
+        if rec["상태"] == ST_DONE or rec["종료"]:
+            return False, "이미 완료된 업무입니다."
+        if rec["상태"] == ST_RUN:
+            return False, ("이미 진행 중입니다." if rec["작업자"] == who
+                           else f"{rec['작업자']} 님이 진행 중입니다.")
+        if rec["상태"] == ST_PAUSE and rec["작업자"] and rec["작업자"] != who:
+            return False, f"{rec['작업자']} 님이 일시정지한 업무입니다 (팀장에게 수정 요청)."
+        msgs = [f"{n} 자동 일시정지" for n in pause_running(who, exclude_key=key)]
+        wo = _pause_open_wo(who)
+        if wo:
+            msgs.append(f"{wo} 자동 일시정지")
+        t = ws.now()
+        ups = {"상태": ST_RUN, "구간시작": ws.fmt_dt(t), "작업자": who}
+        if not rec["시작"]:
+            ups["시작"] = ws.fmt_dt(t)
+        _put(sh, row, ups)
+        return True, " · ".join([f"▶ {_stamp(rec)} {'재개' if rec['시작'] else '시작'} {t:%H:%M}"] + msgs)
+    except Exception as e:
+        return False, f"시작 실패: {e}"
+
+
+def resume(key, who):
+    return start(key, who)
+
+
+def pause(key, who):
+    try:
+        sh = _rec_sheet()
+        if sh is None:
+            return False, "Sheets 미연결"
+        row, rec = _locate(sh, key)
+        if rec["상태"] != ST_RUN:
+            return False, "진행 중인 업무가 아닙니다."
+        t = ws.now()
+        _pause_row(sh, row, rec, t, "")
+        return True, f"⏸ {_stamp(rec)} 일시정지 {t:%H:%M}"
+    except Exception as e:
+        return False, f"일시정지 실패: {e}"
+
+
+def complete(key, who, lead=False):
+    """완료. 야간 업무가 자정을 넘겨도 시작 날짜 행에 그대로 기록 (자동 종료 없음)."""
+    try:
+        sh = _rec_sheet()
+        if sh is None:
+            return False, "Sheets 미연결"
+        row, rec = _locate(sh, key)
+        if rec["상태"] == ST_DONE or rec["종료"]:
+            return False, "이미 완료된 업무입니다."
+        if rec["상태"] not in (ST_RUN, ST_PAUSE):
+            return False, "먼저 [▶ 시작]을 누르세요. (지난 작업은 사후 입력)"
+        if rec["작업자"] and rec["작업자"] != who and not lead:
+            return False, f"{rec['작업자']} 님이 진행한 업무입니다 (팀장에게 수정 요청)."
+        t = ws.now()
+        mins = _num(rec["소요(분)"])
+        seg = ws.to_dt(rec["구간시작"])
+        if rec["상태"] == ST_RUN and seg:
+            mins += max(0.0, (t - seg).total_seconds() / 60)
+        _put(sh, row, {"상태": ST_DONE, "종료": ws.fmt_dt(t), "소요(분)": round(mins, 1), "구간시작": ""})
+        return True, f"■ {_stamp(rec)} 완료 — {mins:.0f}분 ({rec['작업자'] or who})"
+    except Exception as e:
+        return False, f"완료 실패: {e}"
+
+
+def _span(day, s_t, e_t):
+    s = datetime.combine(day, s_t)
+    e = datetime.combine(day, e_t)
+    if e < s:
+        e += timedelta(days=1)         # 야간 업무: 종료가 시작보다 이르면 다음 날
+    return s, e
+
+
+def manual(key, who, day, s_t, e_t):
+    """사후 입력: 시작·완료 시각을 직접 넣어 한 번에 완료 처리. 비고에 '사후' 표시."""
+    try:
+        sh = _rec_sheet()
+        if sh is None:
+            return False, "Sheets 미연결"
+        row, rec = _locate(sh, key)
+        if rec["상태"] == ST_DONE or rec["종료"]:
+            return False, "이미 완료된 업무입니다. 수정은 팀장에게 요청하세요."
+        if rec["상태"] == ST_RUN:
+            return False, "진행 중인 업무입니다. [■ 완료]를 누르세요."
+        s, e = _span(day, s_t, e_t)
+        if e == s:
+            return False, "시작과 종료 시각이 같습니다."
+        if e > ws.now():
+            return False, "지금 이후의 시각은 입력할 수 없습니다."
+        mins = round((e - s).total_seconds() / 60, 1)
+        _put(sh, row, {"상태": ST_DONE, "시작": ws.fmt_dt(s), "종료": ws.fmt_dt(e), "소요(분)": mins,
+                       "작업자": who, "구간시작": "", "사후": "사후"})
+        return True, f"🕘 {_stamp(rec)} 사후 입력 {s:%H:%M}–{e:%H:%M} ({mins:.0f}분)"
+    except Exception as e:
+        return False, f"사후 입력 실패: {e}"
+
+
+def edit(key, worker, day, s_t, e_t, actor):
+    """팀장 사후 수정: 작업자·시작·종료."""
+    try:
+        sh = _rec_sheet()
+        if sh is None:
+            return False, "Sheets 미연결"
+        row, rec = _locate(sh, key)
+        s, e = _span(day, s_t, e_t)
+        if e == s or e > ws.now():
+            return False, "시각을 확인하세요 (같거나 지금 이후)."
+        mins = round((e - s).total_seconds() / 60, 1)
+        cur = str(rec["비고"] or "")
+        note = f"팀장 수정 {ws.now():%m/%d} {actor}" + (f" (작업자 {rec['작업자'] or '-'}→{worker})"
+                                                      if worker != rec["작업자"] else "")
+        _put(sh, row, {"상태": ST_DONE, "시작": ws.fmt_dt(s), "종료": ws.fmt_dt(e), "소요(분)": mins,
+                       "작업자": worker, "구간시작": "", "비고": f"{cur} / {note}" if cur else note})
+        return True, f"✏ {_stamp(rec)} 수정 저장 ({mins:.0f}분, {worker})"
+    except Exception as e:
+        return False, f"수정 실패: {e}"

@@ -260,6 +260,8 @@ def show():
         (st.success if f[0] else st.error)(f[1])
 
     _running_box(me)
+    from pages_content import routine
+    routine.show_section(me)      # v1.9.6 반복 업무
 
     df = load_todos()
     if df is None:

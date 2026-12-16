@@ -13,11 +13,13 @@ class FakeSheet:
         return [r[c - 1] if len(r) >= c else "" for r in self.rows]
 
     def batch_update(self, data, value_input_option=None):
+        import re
         for d in data:
             self.batches.append(d)
             a1 = d["range"].split(":")[0]
-            col = ord(a1[0]) - 65
-            row = int(a1[1:]) - 1
+            m = re.match(r"([A-Z]+)(\d+)$", a1)
+            col = ord(m.group(1)[0]) - 65
+            row = int(m.group(2)) - 1
             while len(self.rows) <= row:
                 self.rows.append([])
             for i, v in enumerate(d["values"][0]):
@@ -25,6 +27,17 @@ class FakeSheet:
                 while len(r) <= col + i:
                     r.append("")
                 r[col + i] = v
+
+    def row_values(self, r):
+        return list(self.rows[r - 1]) if r - 1 < len(self.rows) else []
+
+    def append_rows(self, rows, value_input_option=None):
+        self.rows.extend([list(r) for r in rows])
+
+    def get(self, rng):
+        import re
+        a, b = re.findall(r"\d+", rng)
+        return [list(r) for r in self.rows[int(a) - 1:int(b)]]
 
     def get_all_values(self):
         return self.rows
