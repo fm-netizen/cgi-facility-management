@@ -272,7 +272,8 @@ def show():
     lead_wait = unassigned & open_df["비고"].str.contains(LEAD_TAG, regex=False)
 
     mine = _sort_mine(open_df[_mine(open_df, me)], t)
-    mine_now = mine[mine["마감일"].map(lambda d: d is not None and d <= t) | (mine["상태"] == "진행 중")]
+    mine_now = mine[(mine["마감일"].map(lambda d: d is not None and d <= t).astype(bool)
+                    | (mine["상태"] == "진행 중"))]
     pool = _sort(open_df[unassigned & ~lead_wait & (soon | urgent)], t)
     emerg = open_df[urgent]
 
@@ -282,7 +283,7 @@ def show():
     c[2].metric("팀 공용 (7일 내)", f"{len(pool)}건")
     c[3].metric("🚨 긴급 진행", f"{len(emerg)}건")
 
-    if st.button("➕ 등록 (고장·할 일·메모)", type="primary", width="stretch"):
+    if st.button("➕ 등록 (고장·할 일·사후 기록)", type="primary", width="stretch"):
         st.session_state.page = "register"
         st.rerun()
 
@@ -588,7 +589,7 @@ def _team_done(df, role, t):
                                     label_visibility="collapsed") or "오늘"
         since, end = _span_start(span, t), t
         done = df[(df["상태"] == "완료") & df["완료일"].map(lambda d: d is not None and since <= d <= end)]
-        done = _visible(done[~done["할 일"].map(is_test)], role)
+        done = _visible(done[~done["할 일"].map(is_test).astype(bool)], role)
         done = done.sort_values(["완료일", "번호"], ascending=[False, False])
         st.caption(f"{len(done)}건 ({since:%m/%d}~{end:%m/%d})")
         if done.empty:

@@ -9,8 +9,9 @@ from ui_links import link_buttons
 from user_ctx import current_user, is_manager
 
 
-def show():
-    st.title("📊 관리 (개발자 전용)")
+def show(embedded=False):
+    if not embedded:
+        st.title("📊 관리 (개발자 전용)")
     if not _check_pin():
         return
     me, _ = current_user(show_picker=False)

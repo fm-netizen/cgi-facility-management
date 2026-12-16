@@ -24,16 +24,19 @@ st.sidebar.markdown("---")
 # Navigation
 st.sidebar.markdown("**📋 메뉴**")
 pages = {
-    "🗓 오늘":   "today",
-    "➕ 등록":   "register",
-    "🏢 현황":   "status",
-    "❓ 사용법": "help",
+    "🗓 오늘":      "today",
+    "➕ 등록":      "register",
+    "🛒 구매 요청": "purchase",
+    "💡 제안사항":  "suggest",
+    "❓ 사용법":    "help",
 }
-MANAGER_PAGES = {"📊 관리 (개발자 전용)": "manage"}
+MANAGER_PAGES = {"🔒 팀장": "lead"}          # 팀장 로그인 시에만, 메뉴 맨 뒤
+SHORT = {"today": "🗓 오늘", "register": "➕ 등록", "purchase": "🛒 구매", "suggest": "💡 제안",
+         "help": "❓ 사용법", "lead": "🔒 팀장"}   # 휴대폰 아래 메뉴 바 이름
 # 예전 화면 이름 → 새 화면 (버튼·링크 호환)
-ALIASES = {"report": "register", "field_input": "register", "memo": "register",
-           "equipment": "status", "facility": "status",
-           "home": "manage", "work_orders": "manage", "maintenance": "manage"}
+ALIASES = {"report": "register", "field_input": "register", "memo": "suggest",
+           "equipment": "lead", "facility": "lead", "status": "lead", "manage": "lead",
+           "home": "lead", "work_orders": "lead", "maintenance": "lead"}
 
 # 역할 판별 — 메뉴 권한은 '로그인한 사람' 기준 (팀장이 다른 사람으로 보기 중이어도 유지)
 _role = ""
@@ -70,6 +73,24 @@ for label, key in pages.items():
         type="primary" if st.session_state.page == key else "secondary",
         on_click=_go, args=(key,),
     )
+
+# 휴대폰용 아래 고정 메뉴 바 (넓은 화면에서는 숨김 — 왼쪽 메뉴 사용)
+st.markdown(
+    "<style>"
+    ".st-key-bottomnav{position:fixed;bottom:0;left:0;right:0;z-index:999;background:#fff;"
+    "border-top:1px solid #ddd;padding:.25rem .3rem}"
+    ".st-key-bottomnav [data-testid=stHorizontalBlock]{flex-wrap:nowrap;gap:.2rem}"
+    ".st-key-bottomnav [data-testid=stColumn]{min-width:0}"
+    ".st-key-bottomnav button{padding:.2rem 0;min-height:2.5rem}"
+    ".st-key-bottomnav button p{font-size:.72rem;white-space:nowrap}"
+    "@media (min-width:900px){.st-key-bottomnav{display:none}}"
+    "[data-testid=stMainBlockContainer]{padding-top:2.2rem;padding-bottom:4.5rem}"
+    "</style>", unsafe_allow_html=True)
+with st.container(key="bottomnav"):
+    for _col, (_label, _key) in zip(st.columns(len(pages)), pages.items()):
+        _col.button(SHORT[_key], key=f"bn_{_key}", width="stretch",
+                    type="primary" if st.session_state.page == _key else "secondary",
+                    on_click=_go, args=(_key,))
 
 st.sidebar.markdown("---")
 
@@ -115,7 +136,7 @@ st.sidebar.markdown(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.9.4 · 2026-12-15")
+st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.9.5 · 2026-12-15")
 
 # ── Page Router ──────────────────────────────────────────────
 # 새로고침·재접속: 주소에 작업 티켓이 남아 있으면 작업 화면으로 복귀
@@ -133,9 +154,11 @@ elif page == "register":
     from pages_content import register; register.show()
 elif page == "help":
     from pages_content import help as helppage; helppage.show()
-elif page == "status":
-    from pages_content import status; status.show()
-elif page == "manage":
-    from pages_content import manage; manage.show()
+elif page == "purchase":
+    from pages_content import purchase; purchase.show()
+elif page == "suggest":
+    from pages_content import suggest; suggest.show()
+elif page == "lead":
+    from pages_content import lead; lead.show()
 else:
     from pages_content import today; today.show()

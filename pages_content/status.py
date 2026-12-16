@@ -7,8 +7,9 @@ from pages_content import work_orders as wop
 from pages_content.field_input import _check_pin
 
 
-def show():
-    st.title("🏢 현황")
+def show(embedded=False):
+    if not embedded:
+        st.title("🏢 현황")
     if not _check_pin():
         return
     t1, t2, t3 = st.tabs(["⚙️ 설비", "🏢 시설 구역", "📦 자재 찾기"])

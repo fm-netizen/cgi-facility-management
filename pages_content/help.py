@@ -1,4 +1,4 @@
-"""❓ 사용법 · 자주 묻는 질문 · 질문하기(Slack #fm-team + ❓ Q&A 시트)."""
+"""❓ 사용법 · Q&A · 질문(Slack #fm-team + ❓ Q&A 시트)."""
 import pandas as pd
 import streamlit as st
 
@@ -18,9 +18,13 @@ START = """
 - 시작을 못 눌렀으면 **⏱ 사후 입력**으로 날짜·시작·종료 시각을 넣습니다.
 - 8시간 넘게 켜져 있으면 자동 정지되고, 실제 종료 시각을 물어봅니다.
 
-**3. 내가 한 일 (오늘 화면 맨 아래)**
-- ✅ 완료한 일 한 줄에 작업 시간 합계가 함께 보입니다. ⏱는 아직 끝나지 않은 작업의 시간 구간입니다.
-- 줄을 누르면 **작업 시간 추가·수정, 사진 추가, 메모 추가**를 할 수 있습니다.
+**3. 오늘 화면 구성**
+- 👤 **내 할 일(오늘)** 10개가 바로 보이고, 나머지는 `▼ 나머지`를 펼쳐 10개씩 봅니다.
+- 👥 **팀 전체 할 일** · ✅ **내가 한 일** · ✅ **팀 전체 한 일**은 기간(오늘·이번 주·이번 달)을 골라 봅니다.
+- 내가 한 일의 줄을 누르면 **작업 시간 추가·수정, 사진 추가, 메모 추가**를 할 수 있습니다.
+
+**4. 메뉴**
+- ➕ **등록**: 고장·긴급 / 할 일 / 사후 기록(이미 끝낸 일) · 🛒 **구매 요청**: 품명·수량만 적으면 팀장에게 전달 · 💡 **제안사항**: 불편한 점·아이디어
 """
 
 PHOTO = """
@@ -36,8 +40,9 @@ PHOTO = """
 LEAD = """
 **팀장용**
 - **👷 담당자·마감일 지정**: 줄을 여러 개 선택 → 담당(비우면 공용)·마감일 → 저장. 담당이 바뀌면 Slack에 알림이 갑니다.
-- **👥 팀 전체 할 일**: 3일·7일·전체로 담당자와 함께 보고, 다른 사람 일을 대신 완료할 수 있습니다(기록에 "대신 처리" 표시).
-- **📊 관리**: 작업 티켓 검수, 정기 업무, 대시보드.
+- **👥 팀 전체 할 일**: 오늘·이번 주·이번 달로 담당자와 함께 보고, 다른 사람 일을 대신 완료할 수 있습니다(기록에 "대신 처리" 표시).
+- **🔒 팀장 메뉴(맨 아래)**: 📊 관리(작업 티켓 검수·정기 업무·대시보드) · 🏢 현황 · 📝 메모(제안 포함).
+- **🛒 구매 요청·💡 제안사항**: 팀장 이메일(구매 요청)·메모 탭(제안)으로 모입니다.
 - 긴급 등록은 즉시·당일이면 마감일이 오늘로 자동 입력됩니다.
 """
 
@@ -69,7 +74,7 @@ def _faq_tab():
     if q:
         f = f[f.apply(lambda r: q in " ".join(map(str, r.values)), axis=1)]
     if f.empty:
-        st.caption("찾는 내용이 없으면 '질문하기'에서 물어보세요.")
+        st.caption("찾는 내용이 없으면 '질문' 탭에서 물어보세요.")
     for _, r in f.iloc[::-1].head(30).iterrows():
         st.markdown(f"**Q. {r['질문']}**\n\nA. {r['답변']}")
         st.divider()
@@ -104,27 +109,27 @@ def _log_question(me, q):
 
 
 def show():
-    st.title("❓ 사용법")
+    st.subheader("❓ 사용법")
     if not _check_pin():
         return
     me = login_user()
     flash = st.session_state.pop("help_flash", None)
     if flash:
         (st.success if flash[0] else st.error)(flash[1])
-    names = ["🚀 시작하기", "📷 사진", "💬 자주 묻는 질문", "🙋 질문하기"]
+    names = ["🚀 시작", "📷 사진", "💬 Q&A", "🙋 질문"]
     lead = is_manager(login_role())
     if lead:
-        names.insert(2, "👷 팀장용")
+        names.insert(2, "👷 팀장")
     tabs = st.tabs(names)
     by = dict(zip(names, tabs))
-    with by["🚀 시작하기"]:
+    with by["🚀 시작"]:
         st.markdown(START)
     with by["📷 사진"]:
         st.markdown(PHOTO)
     if lead:
-        with by["👷 팀장용"]:
+        with by["👷 팀장"]:
             st.markdown(LEAD)
-    with by["💬 자주 묻는 질문"]:
+    with by["💬 Q&A"]:
         _faq_tab()
-    with by["🙋 질문하기"]:
+    with by["🙋 질문"]:
         _ask_tab(me)

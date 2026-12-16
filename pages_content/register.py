@@ -2,12 +2,12 @@
 import streamlit as st
 
 import voice
-from pages_content import memo, report
+from pages_content import report
 from pages_content.field_input import _check_pin
 from todo_store import add_todo, today, GROUPS, PRIORITIES
-from user_ctx import current_user
+from user_ctx import current_user, is_manager, login_role
 
-KINDS = ["🚨 고장·긴급", "📋 할 일", "🏗 공사 작업", "📝 메모"]
+K_URGENT, K_TODO, K_AFTER, K_CON = "🚨 고장·긴급", "📋 할 일", "✅ 사후 기록", "🏗 공사 작업"
 
 
 def _zone_equip(prefix, n=0):
@@ -35,8 +35,9 @@ def _zone_equip(prefix, n=0):
     return zid, eid, where
 
 
-def _todo_form(me):
-    st.caption("계획된 일·요청을 등록합니다. 담당을 비우면 팀 공용 목록에 올라갑니다.")
+def _todo_form(me, after_mode=False):
+    st.caption("이미 끝낸 일을 나중에 기록합니다 (상태 '완료'로 저장)." if after_mode else
+               "계획된 일·요청을 등록합니다. 담당을 비우면 팀 공용 목록에 올라갑니다.")
     flash = st.session_state.pop("todo_flash", None)
     if flash:
         (st.success if flash[0] else st.error)(flash[1])
@@ -45,17 +46,16 @@ def _todo_form(me):
     if not zid:
         st.caption("⚠ 구역·설비를 고르지 않으면 설비 이력에 남지 않습니다 (저장은 가능).")
     spoken = voice.voice_box("todo_voice", "🎤 말로 입력")
-    with st.form(f"todo_form_{n}"):
-        task = st.text_area("할 일 *", value=spoken, height=90, key=f"todo_t_{n}_{len(spoken)}")
+    mode = "a" if after_mode else "t"
+    with st.form(f"todo_form_{mode}_{n}"):
+        task = st.text_area("할 일 *", value=spoken, height=90, key=f"todo_t_{mode}_{n}_{len(spoken)}")
         c1, c2 = st.columns(2)
         group = c1.selectbox("업무 구분", GROUPS)
         prio = c2.selectbox("우선순위", PRIORITIES, index=1)
         due = c1.date_input("마감일", value=None)
         who = c2.radio("담당", ["나", "팀 공용"], horizontal=True)
-        a1, a2 = st.columns(2)
-        after = a1.checkbox("이미 처리 완료 (사후 기록)",
-                            help="이미 끝낸 일을 나중에 기록할 때. 상태 '완료'로 저장됩니다.")
-        done = a2.date_input("처리 완료일 (사후 기록 시)", value=today())
+        after = after_mode
+        done = st.date_input("처리 완료일", value=today()) if after_mode else today()
         if st.form_submit_button("등록", type="primary", width="stretch"):
             t = task.strip()
             if not t:
@@ -156,21 +156,40 @@ def _construction_form(me):
             st.error(msg)
 
 
+_KIND_CSS = """<style>
+.st-key-reg_kinds [data-testid=stHorizontalBlock]{flex-wrap:nowrap;gap:.4rem}
+.st-key-reg_kinds [data-testid=stColumn]{min-width:0}
+.st-key-reg_kinds button{min-height:3.2rem;padding:.2rem .1rem}
+.st-key-reg_kinds button p{font-size:.85rem;line-height:1.2;white-space:normal}
+</style>"""
+
+
+def _pick_kind(k):
+    st.session_state.reg_kind = k
+
+
 def show():
-    st.title("➕ 등록")
+    st.subheader("➕ 등록")
     if not _check_pin():
         return
     me, _ = current_user()
     if not me:
         st.info("먼저 이름을 선택하세요.")
         return
-    kind = st.radio("무엇을 등록하나요?", KINDS, horizontal=True, key="reg_kind")
-    st.markdown("---")
-    if kind == KINDS[0]:
+    kinds = [K_URGENT, K_TODO, K_AFTER] + ([K_CON] if is_manager(login_role()) else [])
+    if st.session_state.get("reg_kind") not in kinds:
+        st.session_state.reg_kind = K_URGENT
+    kind = st.session_state.reg_kind
+    st.markdown(_KIND_CSS, unsafe_allow_html=True)
+    with st.container(key="reg_kinds"):
+        for col, k in zip(st.columns(len(kinds)), kinds):
+            col.button(k.replace(" ", "\n", 1), key=f"reg_k_{k}", width="stretch",
+                       type="primary" if k == kind else "secondary", on_click=_pick_kind, args=(k,))
+    if kind == K_URGENT:
         report.show(embedded=True)
-    elif kind == KINDS[1]:
+    elif kind == K_TODO:
         _todo_form(me)
-    elif kind == KINDS[2]:
-        _construction_form(me)
+    elif kind == K_AFTER:
+        _todo_form(me, after_mode=True)
     else:
-        memo.show(embedded=True)
+        _construction_form(me)
