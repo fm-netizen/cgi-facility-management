@@ -11,10 +11,12 @@ import wo_store as ws
 ICON = {rs.ST_WAIT: "⚪", rs.ST_RUN: "🟢", rs.ST_PAUSE: "⏸", rs.V_DONE: "✅",
         rs.V_MISS: "❌", rs.V_GAP: "⚠️"}
 
-_CSS = ("<style>.st-key-rtlist [data-testid=stHorizontalBlock]{flex-wrap:nowrap;gap:.3rem;align-items:center}"
-        ".st-key-rtlist [data-testid=stColumn]{min-width:0}"
-        ".st-key-rtlist button{padding:.15rem .2rem;min-height:2.3rem}"
-        ".st-key-rtlist button p{font-size:.78rem;white-space:nowrap}</style>")
+_BOX = ".st-key-rtlist, .st-key-rttop, .st-key-rtteam"
+_CSS = ("<style>" + ", ".join(f"{b} [data-testid=stHorizontalBlock]" for b in _BOX.split(", "))
+        + "{flex-wrap:nowrap;gap:.3rem;align-items:center}"
+        + ", ".join(f"{b} [data-testid=stColumn]" for b in _BOX.split(", ")) + "{min-width:0}"
+        + ", ".join(f"{b} button" for b in _BOX.split(", ")) + "{padding:.15rem .2rem;min-height:2.3rem}"
+        + ", ".join(f"{b} button p" for b in _BOX.split(", ")) + "{font-size:.78rem;white-space:nowrap}</style>")
 
 
 def _hm(s):
@@ -117,7 +119,7 @@ def _list(recs, who, now, key):
 
 
 def _resume_box(who, recs, now):
-    """일시정지 중인 업무가 있으면 [▶ 재개] — 완료 직후에도 바로 보이도록 항상 맨 위."""
+    """일시정지 중인 업무가 있으면 [▶ 재개] — 완료 직후에도 바로 보이도록 화면 맨 위에 둔다."""
     paused = [r for r in recs if r["작업자"] == who and r["_v"] == rs.ST_PAUSE]
     for r in paused:
         c = st.columns([5, 2])
@@ -164,72 +166,112 @@ def _after_form(recs, who, now):
                 _do(rs.manual, k, who, r["날짜"], s_t, e_t)
 
 
-def _lead_form(recs, who):
-    with st.expander("✏️ 팀장 수정 (작업자·시간)", key="exp_rt_edit", on_change="rerun"):
-        if not recs:
-            st.caption("수정할 기록이 없습니다.")
-            return
-        by = {r["키"]: r for r in recs}
-        k = st.selectbox("기록", list(by), key="rt_e_pick", format_func=lambda x: (
-            f"{by[x]['날짜']:%m/%d} {by[x]['코드']} {_hm(by[x]['예정시각'])} · {by[x]['_v']}"))
-        r = by[k]
-        names = list(dict.fromkeys((ws_names()) + [r["작업자"]] if r["작업자"] else ws_names()))
-        with st.form(f"rt_edit_{k}"):
-            w = st.selectbox("작업자", names, index=names.index(r["작업자"]) if r["작업자"] in names else 0,
-                             key=f"rt_ew_{k}")
-            c1, c2 = st.columns(2)
-            s0 = (r["시작"] or datetime.combine(r["날짜"], time(9, 0))).time()
-            e0 = (r["종료"] or datetime.combine(r["날짜"], time(9, 30))).time()
-            s_t = c1.time_input("시작", value=s0, step=60, format="12h", key=f"rt_es_{k}")
-            e_t = c2.time_input("완료", value=e0, step=60, format="12h", key=f"rt_ee_{k}")
-            if st.form_submit_button("💾 수정 저장", type="primary", width="stretch"):
-                _do(rs.edit, k, w, r["날짜"], s_t, e_t, who)
-
-
 def ws_names():
     w = user_ctx.workers()
     return w["이름"].tolist() if w is not None else []
 
 
-def _add_form(who):
-    tpl = rs.load_template() or []
-    with st.expander("➕ 반복 업무 수동 추가 (오늘)", key="exp_rt_add", on_change="rerun"):
-        if not tpl:
-            st.caption("템플릿이 없습니다.")
-            return
-        by = {t["코드"]: t for t in tpl}
-        k = st.selectbox("업무", list(by), key="rt_add_pick", format_func=lambda x: f"{x} {by[x]['업무']}")
-        if st.button("➕ 오늘 분 추가", key="rt_add_go", width="stretch"):
-            _do(rs.add_manual, k, who)
+# ── 오늘 화면에서 부르는 구역들 ────────────────────────────────
+def load_today():
+    """오늘 분 생성·읽기. 반환: {"recs": [...]} · 템플릿 탭이 없거나 미연결이면 None."""
+    if rs.ensure_today() < 0:
+        return None
+    return {"recs": rs.load_records()}
 
 
-def show_section(me):
-    """오늘 화면의 반복 업무 구역. 템플릿 탭이 없거나 시트 미연결이면 안내만 하고 끝."""
-    n = rs.ensure_today()
-    if n < 0:
-        st.caption("🔁 반복 업무: '🔁 반복 템플릿' 탭이 없어 표시하지 않습니다 (SUMMARY.md 참고).")
-        return
-    now = ws.now()
-    who = user_ctx.login_user() or me
-    lead = user_ctx.is_manager(user_ctx.login_role())
-    recs = rs.load_records()
-    st.markdown(_CSS, unsafe_allow_html=True)
+def split_mine(data, me):
+    recs = data["recs"] if data else []
     mine = [r for r in recs if me in rs.split_owners(r["대표담당"]) or r["작업자"] == me]
     others = [r for r in recs if r not in mine]
-    done = sum(1 for r in recs if r["_v"] == rs.V_DONE)
+    return mine, others
+
+
+def counts(data, me):
+    """(완료 수, 전체 수) — 내 담당 기준, 회차 단위."""
+    mine, _ = split_mine(data, me)
+    return sum(1 for r in mine if r["_v"] == rs.V_DONE), len(mine)
+
+
+def top_box(me, data):
+    """맨 위: 진행 중인 반복 업무(정지·완료) + 일시정지 재개. 일반 작업(WO)의 진행 중 표시는 today 쪽."""
+    who = user_ctx.login_user() or me
+    now = ws.now()
+    recs = data["recs"] if data else []
+    st.markdown(_CSS, unsafe_allow_html=True)
+    with st.container(key="rttop"):
+        for r in recs:
+            if r["작업자"] == who and r["_v"] == rs.ST_RUN:
+                c = st.columns([5, 2, 2])
+                c[0].markdown(f"🟢 **진행 중: {r['코드']} {r['업무']}**"
+                              f"  \n<span style='font-size:.78rem;color:#666'>"
+                              f"{ws.t12(r['시작'])} 시작 · {_mins(r, now):.0f}분</span>", unsafe_allow_html=True)
+                if c[1].button("⏸ 정지", key=f"rt_p_top_{r['키']}", width="stretch"):
+                    _do(rs.pause, r["키"], who)
+                if c[2].button("■ 완료", key=f"rt_d_top_{r['키']}", width="stretch"):
+                    _do(rs.complete, r["키"], who, lead=user_ctx.is_manager(user_ctx.login_role()))
+        _resume_box(who, recs, now)
+
+
+def mine_section(me, data):
+    """🔁 반복 업무 (내 담당) — 펼쳐서 표시, 사후 입력만 접힘."""
+    who = user_ctx.login_user() or me
+    now = ws.now()
+    if data is None:
+        st.caption("🔁 반복 업무: '🔁 반복 템플릿' 탭이 없어 표시하지 않습니다 (SUMMARY.md 참고).")
+        return
+    mine, _ = split_mine(data, me)
+    st.markdown(_CSS, unsafe_allow_html=True)
     st.subheader(f"🔁 반복 업무 — 내 담당 ({len({(r['날짜'], r['코드']) for r in mine})})")
     with st.container(key="rtlist"):
-        _resume_box(who, recs, now)
         if not mine:
-            st.caption("오늘 내 담당 반복 업무 없음")
+            st.caption("오늘 내 담당 반복 업무 없음 (팀 전체 ▸ 반복에서 대신 할 수 있습니다)")
         _list(mine, who, now, "rtm")
-        with st.expander(f"👥 팀 전체 반복 업무 ({len({(r['날짜'], r['코드']) for r in others})}) — 대신 했을 때 여기서 시작", key="exp_rt_team",
-                         on_change="rerun"):
-            if not others:
-                st.caption("없음")
-            _list(others, who, now, "rtt")
-        st.caption(f"오늘 전체 {len(recs)}건 중 {done}건 완료 · 다른 사람 업무를 시작하면 실제 작업자로 기록됩니다.")
-        _after_form(recs, who, now)
-        if lead:
-            _lead_form(recs, who)
-        _add_form(who)
+        _after_form(data["recs"], who, now)
+
+
+def team_view(me, data):
+    """팀 전체 ▸ 반복: 내 담당이 아닌 반복 업무(대신 시작·완료) + 수동 추가. 접기 영역 없음."""
+    who = user_ctx.login_user() or me
+    now = ws.now()
+    if data is None:
+        st.caption("'🔁 반복 템플릿' 탭이 없습니다.")
+        return
+    _, others = split_mine(data, me)
+    st.markdown(_CSS, unsafe_allow_html=True)
+    with st.container(key="rtteam"):
+        st.caption(f"내 담당이 아닌 반복 업무 {len({(r['날짜'], r['코드']) for r in others})}건 — 대신 시작하면 실제 작업자로 기록됩니다.")
+        _list(others, who, now, "rtt")
+        tpl = rs.load_template() or []
+        if tpl:
+            st.markdown("**➕ 반복 업무 수동 추가 (오늘)**")
+            by = {t["코드"]: t for t in tpl}
+            c = st.columns([5, 2])
+            k = c[0].selectbox("업무", list(by), key="rt_add_pick", label_visibility="collapsed",
+                               format_func=lambda x: f"{x} {by[x]['업무']}")
+            if c[1].button("➕ 추가", key="rt_add_go", width="stretch"):
+                _do(rs.add_manual, k, who)
+
+
+def lead_edit(data, me):
+    """팀 전체 ▸ 관리: 반복 기록의 작업자·시간 수정 (팀장). 접기 영역 없음."""
+    who = user_ctx.login_user() or me
+    recs = data["recs"] if data else []
+    st.markdown("**✏️ 반복 기록 수정 (작업자·시간)**")
+    if not recs:
+        st.caption("수정할 기록이 없습니다.")
+        return
+    by = {r["키"]: r for r in recs}
+    k = st.selectbox("기록", list(by), key="rt_e_pick", format_func=lambda x: (
+        f"{by[x]['날짜']:%m/%d} {by[x]['코드']} {_hm(by[x]['예정시각'])} · {by[x]['_v']}"))
+    r = by[k]
+    names = list(dict.fromkeys(ws_names() + ([r["작업자"]] if r["작업자"] else [])))
+    with st.form(f"rt_edit_{k}"):
+        w = st.selectbox("작업자", names, index=names.index(r["작업자"]) if r["작업자"] in names else 0,
+                         key=f"rt_ew_{k}")
+        c1, c2 = st.columns(2)
+        s0 = (r["시작"] or datetime.combine(r["날짜"], time(9, 0))).time()
+        e0 = (r["종료"] or datetime.combine(r["날짜"], time(9, 30))).time()
+        s_t = c1.time_input("시작", value=s0, step=60, format="12h", key=f"rt_es_{k}")
+        e_t = c2.time_input("완료", value=e0, step=60, format="12h", key=f"rt_ee_{k}")
+        if st.form_submit_button("💾 수정 저장", type="primary", width="stretch"):
+            _do(rs.edit, k, w, r["날짜"], s_t, e_t, who)

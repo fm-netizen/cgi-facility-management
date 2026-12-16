@@ -433,3 +433,33 @@ def edit(key, worker, day, s_t, e_t, actor):
         return True, f"✏ {_stamp(rec)} 수정 저장 ({mins:.0f}분, {worker})"
     except Exception as e:
         return False, f"수정 실패: {e}"
+
+
+def load_done_by(who, since):
+    """who 가 since(날짜) 이후 끝낸 반복 업무 — '내가 한 일'용. 날짜 열로 범위를 찾아 그 범위만 읽는다.
+    (야간 업무가 since 당일 새벽에 끝난 경우를 위해 하루 앞부터 읽고 종료 날짜로 거른다.)
+    같은 키는 한 번만 센다. 반환: list[dict] (시작·종료 datetime, 소요(분) float)."""
+    sh = _rec_sheet()
+    if sh is None:
+        return []
+    lo = f"{since - timedelta(days=1):%Y-%m-%d}"
+    dates = sh.col_values(2)
+    hit = [i + 1 for i, v in enumerate(dates) if len(str(v).strip()) >= 10 and str(v).strip()[:10] >= lo
+           and str(v).strip()[:4].isdigit()]
+    if not hit:
+        return []
+    rows = sh.get(f"A{min(hit)}:{_col(REC_COLS[-1])}{max(hit)}") or []
+    out, seen = [], set()
+    for raw in rows:
+        r = dict(zip(REC_COLS, _row_vals(raw)))
+        if not r["키"] or r["키"] in seen or r["작업자"] != who or not r["종료"]:
+            continue
+        seen.add(r["키"])
+        end = ws.to_dt(r["종료"])
+        if end is None or end.date() < since:
+            continue
+        r["시작"], r["종료"] = ws.to_dt(r["시작"]), end
+        r["소요(분)"] = _num(r["소요(분)"])
+        r["회차"] = int(_num(r["회차"]) or 1)
+        out.append(r)
+    return out

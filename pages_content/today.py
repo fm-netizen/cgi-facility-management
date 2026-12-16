@@ -227,6 +227,62 @@ def _running_box(me):
                   on_click=focus.open_focus, args=(seg["WO번호"], me))
 
 
+def _claimed_today(note, me, t):
+    """오늘 '내가 맡기'로 맡은 일인지 (비고의 담당 지정 기록으로 판별)."""
+    import re
+    md = rf"(?<!\d){t.month}/{t.day} "
+    return bool(re.search(md + re.escape(me) + r": 담당 맡음", str(note or ""))
+                or re.search(md + r"[^:/]*: 담당 지정 → " + re.escape(me) + r" \(팀장 대리\)", str(note or "")))
+
+
+def _lead_requests(open_df, lead_wait, me, t):
+    """📞 팀장 요청 대기 — 처리자 배정 (팀장 전용, 팀 전체 ▸ 관리)."""
+    st.markdown(f"**📞 요청 대기 ({int(lead_wait.sum())})**")
+    waiting = _sort(open_df[lead_wait], t)
+    names = workers()["이름"].tolist() if workers() is not None else [me]
+    if waiting.empty:
+        st.caption("없음")
+    for _, r in waiting.iterrows():
+        with st.container(border=True):
+            st.markdown(f"**#{r['번호']} {r['할 일']}**  \n{r['긴급도']} · {r['구역·설비 ID'] or '-'}")
+            st.caption(r["비고"][-200:])
+            a1, a2 = st.columns([3, 1])
+            who = a1.multiselect("처리자", names, default=[me], key=f"a_{r['_row']}",
+                                 label_visibility="collapsed")
+            if a2.button("배정", key=f"as_{r['_row']}", width="stretch") and who:
+                ok, msg = set_assignee(int(r["_row"]), ", ".join(who), f"팀장 배정 → {', '.join(who)}",
+                                       me, r["비고"], number=r["번호"])
+                try:
+                    import notify
+                    notify.slack_team(f"📌 #{r['번호']} {r['할 일']} → {', '.join(who)} 배정 (by {me})")
+                except Exception:
+                    pass
+                st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
+                st.rerun()
+
+
+def _team_area(open_df, df, me, role, t, rdata, lead_wait):
+    """👥 팀 전체 할 일 — 접힘 1개. 안에서 버튼으로 전환 (접기 영역 안에 접기 영역 없음)."""
+    from pages_content import routine
+    lead = is_manager(login_role())
+    views = ["할 일", "반복", "한 일"] + (["관리"] if lead else [])
+    with st.expander("👥 팀 전체 할 일", key="exp_team", on_change="rerun"):
+        view = st.segmented_control("보기", views, default="할 일", key="team_view",
+                                    label_visibility="collapsed") or "할 일"
+        if view == "반복":
+            routine.team_view(me, rdata)
+        elif view == "한 일":
+            _team_done(df, role, t)
+        elif view == "관리" and lead:
+            _lead_requests(open_df, lead_wait, me, t)
+            st.divider()
+            _assign_editor(open_df, t)
+            st.divider()
+            routine.lead_edit(rdata, me)
+        else:
+            _team_search(open_df, me, role, t)
+
+
 def show():
     st.title("🗓 오늘")
     if not _check_pin():
@@ -240,12 +296,15 @@ def show():
     if f:
         (st.success if f[0] else st.error)(f[1])
 
-    _running_box(me)
     from pages_content import routine
-    routine.show_section(me)      # v1.9.6 반복 업무
+    # 1. 진행 중 업무 + 일시정지 재개
+    _running_box(me)
+    rdata = routine.load_today()
+    routine.top_box(me, rdata)
 
     df = load_todos()
     if df is None:
+        routine.mine_section(me, rdata)
         st.warning("⚠️ 할 일 관리표를 불러올 수 없습니다.")
         return
     open_df = df[df["상태"] != "완료"].copy()
@@ -254,58 +313,41 @@ def show():
     lead_wait = unassigned & open_df["비고"].str.contains(LEAD_TAG, regex=False)
 
     mine = _sort_mine(open_df[_mine(open_df, me)], t)
+    claimed = mine["비고"].map(lambda x: _claimed_today(x, me, t)).astype(bool)
     mine_now = mine[(mine["마감일"].map(lambda d: d is not None and d <= t).astype(bool)
-                    | (mine["상태"] == "진행 중"))]
-    emerg = open_df[urgent]
+                    | (mine["상태"] == "진행 중") | claimed)]      # 오늘 맡은 일은 마감일과 무관하게 표시
+    late = int(mine["마감일"].map(lambda d: d is not None and d < t).sum())
 
-    c = st.columns(3)
-    c[0].metric("내 할 일 (오늘)", f"{len(mine_now)}건")
-    c[1].metric("지연", f"{int(mine['마감일'].map(lambda d: d is not None and d < t).sum())}건")
-    c[2].metric("🚨 긴급 진행", f"{len(emerg)}건")
+    # 2. 한 줄 요약
+    bits = []
+    if rdata is not None:
+        done_n, all_n = routine.counts(rdata, me)
+        bits.append(f"🔁 반복 **{done_n}/{all_n}** 완료")
+    bits += [f"📋 오늘 할 일 **{len(mine_now)}건**", f"⏰ 지연 **{late}**", f"🚨 긴급 **{int(urgent.sum())}**"]
+    if is_manager(login_role()) and int(lead_wait.sum()):
+        bits.append(f"📞 요청 대기 **{int(lead_wait.sum())}건**")
+    st.markdown(" · ".join(bits))
 
-    if st.button("➕ 등록 (고장·할 일·사후 기록)", type="primary", width="stretch"):
-        st.session_state.page = "register"
-        st.rerun()
+    # 3. 반복 업무 (내 담당)
+    routine.mine_section(me, rdata)
 
-    if is_manager(role):
-        st.subheader(f"📞 팀장 요청 대기 ({int(lead_wait.sum())})")
-        waiting = _sort(open_df[lead_wait], t)
-        names = workers()["이름"].tolist() if workers() is not None else [me]
-        if waiting.empty:
-            st.caption("없음")
-        for _, r in waiting.iterrows():
-            with st.container(border=True):
-                st.markdown(f"**#{r['번호']} {r['할 일']}**  \n{r['긴급도']} · {r['구역·설비 ID'] or '-'}")
-                st.caption(r["비고"][-200:])
-                a1, a2 = st.columns([3, 1])
-                who = a1.multiselect("처리자", names, default=[me], key=f"a_{r['_row']}",
-                                     label_visibility="collapsed")
-                if a2.button("배정", key=f"as_{r['_row']}", width="stretch") and who:
-                    ok, msg = set_assignee(int(r["_row"]), ", ".join(who), f"팀장 배정 → {', '.join(who)}",
-                                           me, r["비고"], number=r["번호"])
-                    try:
-                        import notify
-                        notify.slack_team(f"📌 #{r['번호']} {r['할 일']} → {', '.join(who)} 배정 (by {me})")
-                    except Exception:
-                        pass
-                    st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
-                    st.rerun()
-
-    if is_manager(login_role()):
-        _assign_editor(open_df, t)
-
+    # 4. 내 할 일 — 오늘 + 등록
     marks = _wo_marks()
     st.subheader(f"👤 내 할 일 — 오늘 ({len(mine_now)})")
     if mine_now.empty:
-        st.caption("오늘 할 일 없음 (마감 지난 일·오늘 마감·진행 중 기준)")
+        st.caption("오늘 할 일 없음 (마감 지난 일·오늘 마감·진행 중·오늘 맡은 일 기준)")
     else:
         st.caption("줄(아무 칸)을 누르면 작업 화면이 열립니다 · 🟢 작업 중 · ⏸ 일시정지")
         sel = _table(mine_now, t, "tbl_mine", marks, fold=True)
         if sel is not None:
             _enter(sel, me, "tbl_mine")
-    _team_search(open_df, me, role, t)
+    if st.button("➕ 등록 (고장·할 일·사후 기록)", type="primary", width="stretch"):
+        st.session_state.page = "register"
+        st.rerun()
+
+    # 5. 내가 한 일   6. 팀 전체 (접힘 1개)
     _my_record(df, me, t)
-    _team_done(df, role, t)
+    _team_area(open_df, df, me, role, t, rdata, lead_wait)
 
 
 TEST_TAGS = ("[테스트]", "(테스트)")
@@ -330,128 +372,161 @@ def _assign_editor(open_df, t):
     """👷 팀장 — 여러 줄을 골라 담당자·마감일을 한 번에 지정."""
     from todo_store import set_assign_due, load_todos as _lt
     names = _names()
-    with st.expander("👷 담당자·마감일 지정 (팀장)", key="exp_assign", on_change="rerun"):
-        span = st.segmented_control("대상", ["미배정", "7일 내", "전체"], default="미배정",
-                                    key="as_span", label_visibility="collapsed") or "미배정"
-        df = open_df
-        if span == "미배정":
-            df = df[df["담당자"].fillna("").str.strip() == ""]
-        elif span == "7일 내":
-            df = df[df["마감일"].map(lambda d: d is None or d <= t + timedelta(days=6))]
-        df = _sort_mine(df, t)
-        if df.empty:
-            st.caption("대상 없음")
+    st.markdown("**👷 담당자·마감일 지정**")
+    span = st.segmented_control("대상", ["미배정", "7일 내", "전체"], default="미배정",
+                                key="as_span", label_visibility="collapsed") or "미배정"
+    df = open_df
+    if span == "미배정":
+        df = df[df["담당자"].fillna("").str.strip() == ""]
+    elif span == "7일 내":
+        df = df[df["마감일"].map(lambda d: d is None or d <= t + timedelta(days=6))]
+    df = _sort_mine(df, t)
+    if df.empty:
+        st.caption("대상 없음")
+        return
+    short = lambda x: ", ".join(n.strip().split()[0] for n in str(x or "").replace("/", ",").split(",")
+                                if n.strip()) or "공용"
+    v = pd.DataFrame({"#": df["번호"].astype(str).values,
+                      "담당": [short(x) for x in df["담당자"]],
+                      "할 일": df["할 일"].values,
+                      "마감": [_due_short(d, t) for d in df["마감일"]]})
+    n = st.session_state.get("as_n", 0)
+    ev = st.dataframe(v, key=f"as_tbl_{span}_{n}", hide_index=True, width="stretch",
+                      on_select="rerun", selection_mode="multi-row",
+                      height=38 + 35 * min(len(v), 7),
+                      column_config={"#": st.column_config.TextColumn(width=40),
+                                     "담당": st.column_config.TextColumn(width=52),
+                                     "할 일": st.column_config.TextColumn(width=140),
+                                     "마감": st.column_config.TextColumn(width=58)})
+    rows = [i for i in (ev.selection.rows if ev and ev.selection else []) if i < len(df)]
+    st.caption(f"왼쪽 칸을 눌러 여러 건 선택 → 아래에서 담당·마감 지정 · 선택 {len(rows)}건")
+    if not rows:
+        return
+    with st.form(f"as_form_{n}"):
+        who = st.multiselect("담당 (비우면 팀 공용)", names)
+        c1, c2 = st.columns(2)
+        chg = c1.checkbox("마감일도 변경")
+        due = c2.date_input("마감일", value=t, label_visibility="collapsed")
+        if not st.form_submit_button(f"💾 {len(rows)}건 저장", type="primary", width="stretch"):
             return
-        short = lambda x: ", ".join(n.strip().split()[0] for n in str(x or "").replace("/", ",").split(",")
-                                    if n.strip()) or "공용"
-        v = pd.DataFrame({"#": df["번호"].astype(str).values,
-                          "담당": [short(x) for x in df["담당자"]],
-                          "할 일": df["할 일"].values,
-                          "마감": [_due_short(d, t) for d in df["마감일"]]})
-        n = st.session_state.get("as_n", 0)
-        ev = st.dataframe(v, key=f"as_tbl_{span}_{n}", hide_index=True, width="stretch",
-                          on_select="rerun", selection_mode="multi-row",
-                          height=38 + 35 * min(len(v), 7),
-                          column_config={"#": st.column_config.TextColumn(width=40),
-                                         "담당": st.column_config.TextColumn(width=52),
-                                         "할 일": st.column_config.TextColumn(width=140),
-                                         "마감": st.column_config.TextColumn(width=58)})
-        rows = [i for i in (ev.selection.rows if ev and ev.selection else []) if i < len(df)]
-        st.caption(f"왼쪽 칸을 눌러 여러 건 선택 → 아래에서 담당·마감 지정 · 선택 {len(rows)}건")
-        if not rows:
-            return
-        with st.form(f"as_form_{n}"):
-            who = st.multiselect("담당 (비우면 팀 공용)", names)
-            c1, c2 = st.columns(2)
-            chg = c1.checkbox("마감일도 변경")
-            due = c2.date_input("마감일", value=t, label_visibility="collapsed")
-            if not st.form_submit_button(f"💾 {len(rows)}건 저장", type="primary", width="stretch"):
-                return
-        actor = _actor()
-        names_txt = ", ".join(who)
-        ok_n, errs = 0, []
-        for i in rows:
-            r = df.iloc[i]
-            new_due = due if chg else r["마감일"]
-            parts = []
-            if names_txt != str(r["담당자"] or "").strip():
-                parts.append(f"담당 {r['담당자'] or '공용'} → {names_txt or '공용'}")
-            if chg and new_due != r["마감일"]:
-                parts.append(f"마감 → {new_due:%m/%d}")
-            if not parts:
-                continue
-            ok, msg = set_assign_due(int(r["_row"]), r["번호"], names_txt, new_due, actor, r["비고"],
-                                     "팀장 " + ", ".join(parts))
-            if ok:
-                ok_n += 1
-            else:
-                errs.append(msg)
-        if ok_n and who:
-            try:
-                import notify
-                items = ", ".join(f"#{df.iloc[i]['번호']}" for i in rows)
-                notify.slack_team(f"📌 {items} → {names_txt} 배정" + (f" · 마감 {due:%m/%d}" if chg else "")
-                                  + f" (by {actor})")
-            except Exception:
-                pass
-        _lt.clear()
-        st.session_state.as_n = n + 1
-        st.session_state.today_flash = (not errs, f"담당·마감 {ok_n}건 저장"
-                                        + (f" · 실패: {', '.join(errs)}" if errs else ""))
-        st.rerun()
+    actor = _actor()
+    names_txt = ", ".join(who)
+    ok_n, errs = 0, []
+    for i in rows:
+        r = df.iloc[i]
+        new_due = due if chg else r["마감일"]
+        parts = []
+        if names_txt != str(r["담당자"] or "").strip():
+            parts.append(f"담당 {r['담당자'] or '공용'} → {names_txt or '공용'}")
+        if chg and new_due != r["마감일"]:
+            parts.append(f"마감 → {new_due:%m/%d}")
+        if not parts:
+            continue
+        ok, msg = set_assign_due(int(r["_row"]), r["번호"], names_txt, new_due, actor, r["비고"],
+                                 "팀장 " + ", ".join(parts))
+        if ok:
+            ok_n += 1
+        else:
+            errs.append(msg)
+    if ok_n and who:
+        try:
+            import notify
+            items = ", ".join(f"#{df.iloc[i]['번호']}" for i in rows)
+            notify.slack_team(f"📌 {items} → {names_txt} 배정" + (f" · 마감 {due:%m/%d}" if chg else "")
+                              + f" (by {actor})")
+        except Exception:
+            pass
+    _lt.clear()
+    st.session_state.as_n = n + 1
+    st.session_state.today_flash = (not errs, f"담당·마감 {ok_n}건 저장"
+                                    + (f" · 실패: {', '.join(errs)}" if errs else ""))
+    st.rerun()
+
+
+def _claim(r, me, actor):
+    """✋ 내가 맡기 — 저장 직전에 시트를 다시 읽어, 이미 담당자가 있으면 덮어쓰지 않는다."""
+    try:
+        load_todos.clear()
+    except Exception:
+        pass
+    fresh = load_todos()
+    hit = fresh[fresh["번호"].astype(str) == str(r["번호"])] if fresh is not None else None
+    if hit is None or hit.empty:
+        return False, "할 일을 다시 찾지 못했습니다 — 새로고침 후 시도하세요"
+    cur = hit.iloc[0]
+    if str(cur["담당자"] or "").strip():
+        return False, f"이미 {str(cur['담당자']).strip()} 님이 맡았습니다 (덮어쓰지 않음)"
+    if cur["상태"] == "완료":
+        return False, "이미 완료된 일입니다"
+    note = "담당 맡음" if actor == me else f"담당 지정 → {me} (팀장 대리)"
+    return set_assignee(int(cur["_row"]), me, note, actor, cur["비고"], number=cur["번호"])
 
 
 def _team_search(open_df, me, role, t):
-    """🔎 다른 사람 담당 일을 내가 처리했을 때 — 찾아서 완료 + 실제 작업자 기록."""
+    """👥 팀 전체 ▸ 할 일 — 내 것 제외 목록·검색, 처리 완료(실제 작업자 기록), 내가 맡기."""
     from todo_store import update_status
-    with st.expander("👥 팀 전체 할 일 (내 것 제외)", key="exp_team",
-                     on_change="rerun"):
-        span = st.segmented_control("기간", SPANS, default="오늘", key="ts_span",
-                                    label_visibility="collapsed") or "오늘"
-        q = st.text_input("검색", key="ts_q", label_visibility="collapsed",
-                          placeholder="🔍 #번호·내용·구역·담당자 (검색하면 기간과 상관없이 전체에서 찾음)")
-        others = _visible(open_df[~_mine(open_df, me)], login_role())
-        if not q.strip():
-            end = _span_end(span, t)
-            others = others[others["마감일"].map(lambda d: d is not None and d <= end)
-                            | (others["상태"] == "진행 중")]
-        else:
-            k = q.strip().lstrip("#").lower()
-            hay = (others["번호"].astype(str) + " " + others["할 일"] + " " + others["구역·설비 ID"].fillna("")
-                   + " " + others["담당자"].fillna("")).str.lower()
-            others = others[(others["번호"].astype(str) == k) | hay.str.contains(k, regex=False)]
-        others = _sort_mine(others, t)
-        st.caption(f"{len(others)}건 · 줄을 누르면 처리 완료 입력이 나옵니다 (지연 건 포함)")
-        if others.empty:
-            st.caption("해당 기간 할 일 없음")
-            return
-        r = _table(others, t, "tbl_team", {}, owner=True)
-        if r is None:
-            return
-        names = _names() or [me]
-        actor = _actor() or me
-        with st.form(f"ts_form_{r['번호']}"):
-            st.markdown(f"**#{r['번호']} {r['할 일']}**  \n담당 {r['담당자'] or '팀 공용'} · "
-                        f"{_due_txt(r['마감일'], t)} · {r['상태']}")
-            who = st.multiselect("실제 작업자", names, default=[me] if me in names else [])
-            note = st.text_input("메모 (선택)", placeholder="처리 내용")
-            if st.form_submit_button("✅ 처리 완료", type="primary", width="stretch"):
-                if not who:
-                    st.error("실제 작업자를 1명 이상 고르세요.")
-                    return
-                text = (f"완료 — 작업자: {', '.join(who)} (담당 {r['담당자'] or '공용'} 대신 처리)"
-                        + (f" / {note.strip()}" if note.strip() else ""))
-                ok, msg = update_status(int(r["_row"]), "완료", text, actor, r["비고"], number=r["번호"])
-                if ok and r["담당자"]:
-                    try:
-                        import notify
-                        notify.slack_team(f"✅ #{r['번호']} {r['할 일']} — {', '.join(who)} 처리 완료 "
-                                          f"(담당 {r['담당자']})")
-                    except Exception:
-                        pass
-                st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
-                _close("tbl_team")
-                st.rerun()
+    span = st.segmented_control("기간", SPANS, default="오늘", key="ts_span",
+                                label_visibility="collapsed") or "오늘"
+    q = st.text_input("검색", key="ts_q", label_visibility="collapsed",
+                      placeholder="🔍 #번호·내용·구역·담당자 (검색하면 기간과 상관없이 전체에서 찾음)")
+    base = _visible(open_df[~_mine(open_df, me)], login_role())
+    npool = 0
+    if not q.strip():
+        end = _span_end(span, t)
+        in_span = base[base["마감일"].map(lambda d: d is not None and d <= end) | (base["상태"] == "진행 중")]
+        # 미배정 중 7일 내 마감 또는 P1·P2 는 기간과 관계없이 맨 위('공용') — 팀장 요청 대기 건 제외
+        unassigned = base["담당자"].fillna("").str.strip() == ""
+        waiting = base["비고"].fillna("").str.contains(LEAD_TAG, regex=False)
+        soon = base["마감일"].map(lambda d: d is not None and d <= t + timedelta(days=7)).astype(bool)
+        urgent = base["긴급도"].fillna("").str.startswith(("P1", "P2"))
+        pool = _sort(base[unassigned & ~waiting & (soon | urgent)], t)
+        npool = len(pool)
+        rest = _sort_mine(in_span[~in_span.index.isin(pool.index)], t)
+        others = pd.concat([pool, rest])
+    else:
+        k = q.strip().lstrip("#").lower()
+        hay = (base["번호"].astype(str) + " " + base["할 일"] + " " + base["구역·설비 ID"].fillna("")
+               + " " + base["담당자"].fillna("")).str.lower()
+        others = _sort_mine(base[(base["번호"].astype(str) == k) | hay.str.contains(k, regex=False)], t)
+    st.caption(f"{len(others)}건" + (f" (맨 위 {npool}건은 담당 없는 '공용')" if npool else "")
+               + " · 줄을 누르면 처리 완료·내가 맡기가 나옵니다 (지연 건 포함)")
+    if others.empty:
+        st.caption("해당 기간 할 일 없음")
+        return
+    r = _table(others, t, "tbl_team", {}, owner=True)
+    if r is None:
+        return
+    names = _names() or [me]
+    actor = _actor() or me
+    if not str(r["담당자"] or "").strip():
+        label = "✋ 내가 맡기" if actor == me else f"✋ {me}에게 맡기기 (팀장 대리)"
+        if st.button(label, key=f"c_{r['번호']}", width="stretch", type="primary"):
+            ok, msg = _claim(r, me, actor)
+            st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
+            _close("tbl_team")
+            st.rerun()
+    with st.form(f"ts_form_{r['번호']}"):
+        st.markdown(f"**#{r['번호']} {r['할 일']}**  \n담당 {r['담당자'] or '팀 공용'} · "
+                    f"{_due_txt(r['마감일'], t)} · {r['상태']}")
+        who = st.multiselect("실제 작업자", names, default=[me] if me in names else [])
+        note = st.text_input("메모 (선택)", placeholder="처리 내용")
+        if st.form_submit_button("✅ 처리 완료", type="primary", width="stretch"):
+            if not who:
+                st.error("실제 작업자를 1명 이상 고르세요.")
+                return
+            text = (f"완료 — 작업자: {', '.join(who)} (담당 {r['담당자'] or '공용'} 대신 처리)"
+                    + (f" / {note.strip()}" if note.strip() else ""))
+            ok, msg = update_status(int(r["_row"]), "완료", text, actor, r["비고"], number=r["번호"])
+            if ok and r["담당자"]:
+                try:
+                    import notify
+                    notify.slack_team(f"✅ #{r['번호']} {r['할 일']} — {', '.join(who)} 처리 완료 "
+                                      f"(담당 {r['담당자']})")
+                except Exception:
+                    pass
+            st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
+            _close("tbl_team")
+            st.rerun()
 
 
 def _by_me(df, me):
@@ -499,7 +574,15 @@ def _my_record(df, me, t):
             })
 
     hrs = float(segs["시간(h)"].sum()) if not segs.empty else 0.0
-    st.caption(f"완료 **{len(done)}건** · 작업 시간 **{hrs:.1f}h** ({span})")
+    routines = []
+    try:                                   # 완료한 반복 업무 — 별도 탭 기록이라 작업 로그와 겹치지 않음(키로 1번씩만)
+        import routine_store as rs
+        routines = rs.load_done_by(me, since)
+    except Exception:
+        pass
+    rh = sum(x["소요(분)"] for x in routines) / 60
+    st.caption(f"완료 **{len(done)}건**" + (f" · 반복 **{len(routines)}건**" if routines else "")
+               + f" · 작업 시간 **{hrs + rh:.1f}h** ({span})")
     rows = []
     for _, r in done.iterrows():
         mine = segs[segs["_no"] == str(r["번호"])] if not segs.empty else segs
@@ -520,6 +603,12 @@ def _my_record(df, me, t):
             rows.append({"_k": r["_k"], "날짜": r["날짜"], "구분": "⏱",
                          "내용": r["할 일"], "시간": f"{r['시작']}–{r['종료']} {r['시간(h)']:.1f}h",
                          "_pick": f"L:{r['_id']}"})
+    for x in routines:
+        s0, e0 = x["시작"], x["종료"]
+        tm = f"{ws.t12(s0)}–{ws.t12(e0)} {x['소요(분)'] / 60:.1f}h" if s0 else f"{x['소요(분)'] / 60:.1f}h"
+        rows.append({"_k": pd.Timestamp(e0), "날짜": f"{e0:%m/%d}", "구분": "🔁",
+                     "내용": f"{x['코드']} {x['업무']}" + (f" {x['예정시각']}" if x["예정시각"] else ""),
+                     "시간": tm, "_pick": f"R:{x['키']}"})
     if st.session_state.get("rec_for") != me:
         st.session_state.pop("rec_pick", None)
         st.session_state.rec_for = me
@@ -549,27 +638,26 @@ def _doers(r):
 
 def _team_done(df, role, t):
     """✅ 팀 전체 한 일 — 기간(오늘·이번 주·이번 달) 완료 건, 작업자 표시. 읽기 전용, 10개씩."""
-    with st.expander("✅ 팀 전체 한 일", key="exp_team_done", on_change="rerun"):
-        span = st.segmented_control("기간", SPANS, default="오늘", key="td_span",
-                                    label_visibility="collapsed") or "오늘"
-        since, end = _span_start(span, t), t
-        done = df[(df["상태"] == "완료") & df["완료일"].map(lambda d: d is not None and since <= d <= end)]
-        done = _visible(done[~done["할 일"].map(is_test).astype(bool)], role)
-        done = done.sort_values(["완료일", "번호"], ascending=[False, False])
-        st.caption(f"{len(done)}건 ({since:%m/%d}~{end:%m/%d})")
-        if done.empty:
-            st.caption("완료한 일 없음")
-            return
-        lines = [f"{r['완료일']:%m/%d} ✅ **#{r['번호']}** {_esc(r['할 일'])} — {_esc(_doers(r))}"
-                 for _, r in done.iterrows()]
-        pages = (len(lines) + PAGE - 1) // PAGE
-        idx = 0
-        if pages > 1:
-            labels = [f"{i * PAGE + 1}–{min((i + 1) * PAGE, len(lines))}" for i in range(pages)]
-            idx = labels.index(st.segmented_control("쪽", labels, default=labels[0], key="pg_team_done",
-                                                    label_visibility="collapsed") or labels[0])
-        for line in lines[idx * PAGE:(idx + 1) * PAGE]:
-            st.markdown(line)
+    span = st.segmented_control("기간", SPANS, default="오늘", key="td_span",
+                                label_visibility="collapsed") or "오늘"
+    since, end = _span_start(span, t), t
+    done = df[(df["상태"] == "완료") & df["완료일"].map(lambda d: d is not None and since <= d <= end)]
+    done = _visible(done[~done["할 일"].map(is_test).astype(bool)], role)
+    done = done.sort_values(["완료일", "번호"], ascending=[False, False])
+    st.caption(f"{len(done)}건 ({since:%m/%d}~{end:%m/%d})")
+    if done.empty:
+        st.caption("완료한 일 없음")
+        return
+    lines = [f"{r['완료일']:%m/%d} ✅ **#{r['번호']}** {_esc(r['할 일'])} — {_esc(_doers(r))}"
+             for _, r in done.iterrows()]
+    pages = (len(lines) + PAGE - 1) // PAGE
+    idx = 0
+    if pages > 1:
+        labels = [f"{i * PAGE + 1}–{min((i + 1) * PAGE, len(lines))}" for i in range(pages)]
+        idx = labels.index(st.segmented_control("쪽", labels, default=labels[0], key="pg_team_done",
+                                                label_visibility="collapsed") or labels[0])
+    for line in lines[idx * PAGE:(idx + 1) * PAGE]:
+        st.markdown(line)
 
 
 def _r5(dt):
@@ -704,6 +792,11 @@ def _crew_box(d, wos, me, lead, wo_key):
 def _record_editor(pick, df, d, me):
     kind, key = pick.split(":", 1)
     t = today()
+    if kind == "R":                         # 반복 업무 기록 — 수정은 팀장(팀 전체 ▸ 관리)
+        with st.container(border=True):
+            _head(f"**🔁 반복 업무 기록** · {key.replace('|', ' · ')}")
+            st.caption("작업자·시간 수정은 팀장에게 요청하세요 (팀 전체 ▸ 관리 ▸ 반복 기록 수정).")
+        return
     if d is None:
         return
     wo_all, log_all = d["wo"], d["log"]

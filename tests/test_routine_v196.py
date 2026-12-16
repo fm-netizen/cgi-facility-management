@@ -324,9 +324,15 @@ def test_ui_mine_first_team_folded_water_log_list():
     assert any("내 담당 (1)" in s.value for s in at.subheader)             # 물 검사 6회 = 1건
     # 내 담당: R03 한 묶음(6회차 줄) — 시작 버튼 6개
     assert len(_b(at, "rt_s_rtm_1215_R03_")) == 6
-    assert any("팀 전체 반복 업무" in e.label for e in at.expander)
+    assert [e.label for e in at.expander if "팀 전체" in e.label] == ["👥 팀 전체 할 일"]   # v1.9.9: 접힘 1개
     df = [d for d in at.dataframe if "소요(분)" in d.value.columns][0].value
     assert len(df) == 6 and list(df.columns) == ["날짜", "예정", "시작", "완료", "소요(분)", "작업자", "상태"]
+
+
+def _team_view(at, name):
+    [c for c in at.button_group if c.key == "team_view"][0].set_value(name)
+    at.run()
+    assert not at.exception, at.exception
 
 
 def test_ui_start_complete_click_records_worker_and_minutes():
@@ -349,7 +355,8 @@ def test_ui_saturday_five_rounds_and_team_view():
 
 
 def test_ui_other_workers_item_started_from_team_fold_is_attributed():
-    at = _ui(me="Jay Choi", role="작업자")        # 화요일: 내 담당 거의 없음, 팀 전체에서 시작
+    at = _ui(me="Jay Choi", role="작업자")        # 화요일: 내 담당 거의 없음, 팀 전체 ▸ 반복에서 시작
+    _team_view(at, "반복")
     btn = _b(at, "rt_s_rtt_1215_R01")[0]
     btn.click()
     at.run()
@@ -361,7 +368,8 @@ def test_ui_other_workers_item_started_from_team_fold_is_attributed():
 
 
 def test_ui_auto_pause_then_resume_button_after_complete():
-    at = _ui(me="Sung Kang", role="팀장")          # 화: R06 내 담당 + 팀 전체에서 R01·R02
+    at = _ui(me="Sung Kang", role="팀장")          # 화: R06 내 담당 + 팀 전체 ▸ 반복에서 R01·R02
+    _team_view(at, "반복")
     _b(at, "rt_s_rtt_1215_R01")[0].click(); at.run()
     _b(at, "rt_s_rtt_1215_R02")[0].click(); at.run()
     assert not at.exception
