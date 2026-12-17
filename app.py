@@ -1,3 +1,4 @@
+import os
 import streamlit as st
 
 st.set_page_config(
@@ -11,11 +12,27 @@ st.set_page_config(
 from sheets_config import QUICK_LINKS
 
 # ── Sidebar ──────────────────────────────────────────────────
+_LOGO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "CGI-building.jpeg")
+_logo_ok = False
+try:
+    if os.path.isfile(_LOGO):
+        from PIL import Image as _PILImage
+        with _PILImage.open(_LOGO) as _im:
+            _im.verify()  # 깨진 파일이면 예외 → 아래 except로
+        st.sidebar.markdown(
+            "<style>[data-testid='stSidebar'] [data-testid='stImage'] img"
+            "{border-radius:10px;}</style>",
+            unsafe_allow_html=True,
+        )
+        st.sidebar.image(_LOGO, use_container_width=True)  # 비율 유지, 사이드바 폭에 맞춤
+        _logo_ok = True
+except Exception:
+    _logo_ok = False  # 사진을 못 읽으면 기존 🏢 그림으로 대체
 st.sidebar.markdown(
-    "<div style='text-align:center; padding:10px 0;'>"
-    "<span style='font-size:28px'>🏢</span><br>"
-    "<b style='font-size:14px'>CGI Facility</b><br>"
-    "<span style='font-size:10px; color:#aaa'>Management System</span>"
+    "<div style='text-align:center; padding:6px 0;'>"
+    + ("" if _logo_ok else "<span style='font-size:28px'>🏢</span><br>")
+    + "<b style='font-size:18px'>CGI Facility</b><br>"
+    "<span style='font-size:18px; font-weight:400; color:#666'>Management System</span>"
     "</div>",
     unsafe_allow_html=True
 )
@@ -136,7 +153,7 @@ st.sidebar.markdown(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.9.9 · 2026-12-16")
+st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.9.10 · 2026-12-17")
 
 # ── Page Router ──────────────────────────────────────────────
 # 새로고침·재접속: 주소에 작업 티켓이 남아 있으면 작업 화면으로 복귀
