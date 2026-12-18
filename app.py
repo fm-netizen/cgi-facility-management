@@ -153,7 +153,7 @@ st.sidebar.markdown(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.9.10 · 2026-12-17")
+st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.9.11 · 2026-12-18")
 
 # ── Page Router ──────────────────────────────────────────────
 # 새로고침·재접속: 주소에 작업 티켓이 남아 있으면 작업 화면으로 복귀
@@ -165,17 +165,31 @@ page = st.session_state.page
 if page != "wo" and st.session_state.get("focus"):
     from pages_content.focus import leave; leave()
 
-if page == "wo":
-    from pages_content import focus; focus.show()
-elif page == "register":
-    from pages_content import register; register.show()
-elif page == "help":
-    from pages_content import help as helppage; helppage.show()
-elif page == "purchase":
-    from pages_content import purchase; purchase.show()
-elif page == "suggest":
-    from pages_content import suggest; suggest.show()
-elif page == "lead":
-    from pages_content import lead; lead.show()
-else:
-    from pages_content import today; today.show()
+def _show_page():
+    if page == "wo":
+        from pages_content import focus; focus.show()
+    elif page == "register":
+        from pages_content import register; register.show()
+    elif page == "help":
+        from pages_content import help as helppage; helppage.show()
+    elif page == "purchase":
+        from pages_content import purchase; purchase.show()
+    elif page == "suggest":
+        from pages_content import suggest; suggest.show()
+    elif page == "lead":
+        from pages_content import lead; lead.show()
+    else:
+        from pages_content import today; today.show()
+
+
+try:
+    _show_page()
+except Exception as _e:      # 시트 접속 한도(429 등) — 빨간 오류 대신 안내 (상태 코드는 서버 로그 'cgi.sheets')
+    from sheets_helper import SheetsBusy, api_status, BUSY_MSG
+    if isinstance(_e, SheetsBusy) or api_status(_e):
+        import logging
+        logging.getLogger("cgi.sheets").warning("화면 %s 에서 시트 오류 %s", page, api_status(_e) or "busy")
+        st.info(f"⏳ {BUSY_MSG}")
+        st.button("🔄 다시 시도", key="busy_retry")
+    else:
+        raise

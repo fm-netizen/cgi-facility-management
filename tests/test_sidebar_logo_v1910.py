@@ -1,5 +1,4 @@
 """v1.9.10 사이드바 로고 테스트 — 가짜 시트만 사용. 사진 있음 / 없음 / 깨짐."""
-import sys
 from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
@@ -42,7 +41,7 @@ def test_photo_shown_and_title_style():
     assert "font-size:18px'>CGI Facility" in html
     assert "font-size:18px; font-weight:400; color:#666'>Management System" in html
     assert "🏢</span>" not in html          # 사진이 있으면 이모지 그림 없음
-    assert "v1.9.10 · 2026-12-17" in " ".join(c.value for c in at.sidebar.caption)
+    assert "v1.9.11 · 2026-12-18" in " ".join(c.value for c in at.sidebar.caption)
 
 
 def test_missing_photo_falls_back():

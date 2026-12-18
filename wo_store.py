@@ -107,14 +107,59 @@ def _frame(rows, cols, key_idx=0):
 
 
 # ── 읽기 ─────────────────────────────────────────────────────
-@st.cache_data(ttl=30, show_spinner="작업 데이터 불러오는 중...")
-def load_all():
-    """WO·로그·작업자·디렉토리·위치를 한 번의 API 호출로 읽음. 실패 시 None."""
+_LAST = {}
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _load_workers_cached():
     try:
         ss = _ss()
         if ss is None:
             return None
-        names = [SHEET_WO, SHEET_LOG, SHEET_WORKER, SHEET_DIR, SHEET_LOC, SHEET_MAT]
+        res = ss.values_batch_get([f"'{SHEET_WORKER}'!A1:Z"],
+                                  params={"valueRenderOption": "UNFORMATTED_VALUE"})
+        vals = (res.get("valueRanges") or [{}])[0].get("values", [])
+    except Exception as e:
+        st.session_state["wo_error"] = str(e)
+        return None
+    workers = _frame(vals, WORKER_COLS)
+    for c in WORKER_COLS:
+        workers[c] = workers[c].map(_txt)
+    return workers[workers["활성"].str.upper() != "N"]
+
+
+def load_workers():
+    """👷 작업자 목록 (10분 캐시 — 자주 안 바뀜). 실패 시 마지막 정상값, 없으면 None."""
+    w = _load_workers_cached()
+    if w is None:
+        _load_workers_cached.clear()           # 실패 결과를 캐시에 남기지 않는다
+        return _LAST.get("workers")
+    _LAST["workers"] = w
+    return w
+
+
+load_workers.clear = _load_workers_cached.clear
+
+
+def load_all():
+    """WO·로그·작업자·디렉토리·위치·자재. 30초 캐시. 실패하면 마지막 정상값(없으면 None)을 돌려주고
+    실패 결과를 캐시에 남기지 않는다(다음 화면에서 바로 다시 시도)."""
+    d = _load_all_cached()
+    if d is None:
+        _load_all_cached.clear()
+        return _LAST.get("all")
+    _LAST["all"] = d
+    return d
+
+
+@st.cache_data(ttl=30, show_spinner="작업 데이터 불러오는 중...")
+def _load_all_cached():
+    """WO·로그·디렉토리·위치·자재를 한 번의 API 호출로 읽음(작업자는 load_workers). 실패 시 None."""
+    try:
+        ss = _ss()
+        if ss is None:
+            return None
+        names = [SHEET_WO, SHEET_LOG, SHEET_DIR, SHEET_LOC, SHEET_MAT]
         res = ss.values_batch_get(
             [f"'{n}'!A1:Z" for n in names],
             params={"valueRenderOption": "UNFORMATTED_VALUE",
@@ -139,18 +184,17 @@ def load_all():
     log["시작"] = log["시작"].map(to_dt)
     log["종료"] = log["종료"].map(to_dt)
 
-    workers = _frame(vr[2], WORKER_COLS)
-    for c in WORKER_COLS:
-        workers[c] = workers[c].map(_txt)
-    workers = workers[workers["활성"].str.upper() != "N"]
+    workers = load_workers()
+    if workers is None:
+        return None
 
-    directory = _frame(vr[3], DIR_COLS)
+    directory = _frame(vr[2], DIR_COLS)
     for c in ["품목코드", "구분", "카테고리", "품명", "규격·모델", "단위", "재고 상태",
               "보관위치코드", "위치 설명", "관련 설비", "공구 사용 현황"]:
         directory[c] = directory[c].map(_txt)
 
-    locations = _frame(vr[4], LOC_COLS)
-    mat = _frame(vr[5] if len(vr) > 5 else [], MAT_COLS)
+    locations = _frame(vr[3], LOC_COLS)
+    mat = _frame(vr[4] if len(vr) > 4 else [], MAT_COLS)
     for c in ["WO번호", "품목코드", "직접입력 품명", "직접입력 단위", "입력자"]:
         mat[c] = mat[c].map(_txt)
     return {"wo": wo, "log": log, "workers": workers,
@@ -169,6 +213,9 @@ def unregistered_summary(mat):
                              총수량=("수량", "sum"), 단위=("직접입력 단위", "last"),
                              최근단가=("단가", "last"), 최근WO=("WO번호", "last"))
     return g.sort_values("사용횟수", ascending=False).reset_index(drop=True)
+
+
+load_all.clear = _load_all_cached.clear
 
 
 def clear_cache():

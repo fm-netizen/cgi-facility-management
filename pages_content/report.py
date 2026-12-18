@@ -9,6 +9,7 @@ import notify
 import voice
 import wo_store as ws
 from pages_content.field_input import _check_pin
+from pages_content.place_other import OTHER, where_text
 from todo_store import add_todo, load_todos, today, due_by_urgency, GROUPS, URGENCY
 from user_ctx import current_user
 
@@ -37,15 +38,21 @@ def show(embedded=False):
     assets = A.load_assets()
     zones = assets["zones"] if assets else None
     equip = assets["equip"] if assets else None
-    zlabels = ["(선택 안 함)"] + ([f"{r['구역ID']} · {r['구역명']}" for _, r in zones.iterrows()]
-                                  if zones is not None else [])
+    zlabels = ["(선택 안 함)", OTHER] + ([f"{r['구역ID']} · {r['구역명']}" for _, r in zones.iterrows()]
+                                        if zones is not None else [])
     zpick = st.selectbox("📍 구역", zlabels)
-    zid = "" if zpick.startswith("(") else zpick.split(" · ")[0]
+    zid = "" if zpick.startswith("(") or zpick == OTHER else zpick.split(" · ")[0]
+    zcustom = st.text_input("📍 장소 직접 입력", key="rep_zcustom", placeholder="예: Esse Rose Spa 입구") \
+        if zpick == OTHER else ""
     elabels = ["(설비 아님 / 모름)"]
     if equip is not None and zid:
         elabels += [f"{r['설비ID']} · {r['설비명']}" for _, r in equip[equip["구역ID"] == zid].iterrows()]
+    if zpick != OTHER:
+        elabels.append(OTHER)
     epick = st.selectbox("⚙️ 설비", elabels)
-    eid = "" if epick.startswith("(") else epick.split(" · ")[0]
+    eid = "" if epick.startswith("(") or epick == OTHER else epick.split(" · ")[0]
+    ecustom = st.text_input("⚙️ 설비 직접 입력", key="rep_ecustom", placeholder="예: 입구 자동문") \
+        if epick == OTHER else ""
 
     spoken = voice.voice_box(VKEY, "🎤 말로 증상 입력 (녹음 후 아래에서 수정 가능)")
     n = st.session_state.get(f"{VKEY}_n", 0)
@@ -96,7 +103,7 @@ def show(embedded=False):
             return
     st.session_state.rep_last = (sig, time.time())
 
-    where = " / ".join(x for x in (zpick if zid else "", epick if eid else "") if x)
+    where = where_text(zpick, zid, zcustom, epick, eid, ecustom)
     title = f"[{urgency.split()[0]}] {what.strip()[:60]}"
     note = f"[접수·{me}] {what.strip()}" + (f" (위치: {where})" if where else "") + \
            (f" 사진: {photo}" if photo else "")

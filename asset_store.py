@@ -57,7 +57,7 @@ def _frame(values, cols, first_row):
     return pd.DataFrame(rows, columns=cols + ["_row"])
 
 
-@st.cache_data(ttl=60, show_spinner="설비·시설 현황 불러오는 중...")
+@st.cache_data(ttl=600, show_spinner="설비·시설 현황 불러오는 중...")   # 구역·설비 목록은 자주 안 바뀜 — 10분 (저장 시 즉시 갱신)
 def load_assets():
     """{'zones': df, 'equip': df} 반환. 미연결/오류 시 None."""
     try:

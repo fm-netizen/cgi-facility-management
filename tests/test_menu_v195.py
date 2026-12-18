@@ -97,7 +97,7 @@ def test_purchase_without_email_still_saves_and_warns():
     assert not at.exception
     rows = at.session_state["_ss"].sheets["🛒 구매 요청"].rows
     assert rows[1][8] == "미발송: 미설정"
-    assert any("이메일 미설정" in s.value for s in at.success)
+    assert any("메일은 팀장이 확인 후 보냅니다" in s.value for s in at.success)
     assert importlib  # noqa
 
 

@@ -36,8 +36,13 @@ class FakeSheet:
 
     def get(self, rng):
         import re
-        a, b = re.findall(r"\d+", rng)
-        return [list(r) for r in self.rows[int(a) - 1:int(b)]]
+        nums = re.findall(r"\d+", rng)            # 'A5:P9' · 'A5:P'(끝 없음) · 'A1:P1'
+        a = int(nums[0])
+        b = int(nums[1]) if len(nums) > 1 else len(self.rows)
+        return [list(r) for r in self.rows[a - 1:b]]
+
+    def batch_get(self, ranges, **kw):
+        return [self.get(r) for r in ranges]
 
     def get_all_values(self):
         return self.rows

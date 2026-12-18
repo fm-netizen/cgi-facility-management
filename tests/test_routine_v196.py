@@ -122,7 +122,10 @@ def test_concurrent_threads_do_not_duplicate(env):
     def go():
         try:
             import streamlit as st
-            st.session_state.pop("_rt_gen", None)
+            try:                          # 스크립트 밖 스레드라 session_state 가 가끔 KeyError (테스트 도구 한계)
+                st.session_state.pop("_rt_gen", None)
+            except KeyError:
+                pass
             rs.ensure_today()
         except Exception as e:           # pragma: no cover
             errs.append(e)

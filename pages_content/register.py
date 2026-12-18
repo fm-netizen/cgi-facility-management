@@ -3,6 +3,7 @@ import streamlit as st
 
 import voice
 from pages_content import report
+from pages_content.place_other import OTHER, where_text
 from pages_content.field_input import _check_pin
 from todo_store import add_todo, today, GROUPS, PRIORITIES
 from user_ctx import current_user, is_manager, login_role
@@ -16,10 +17,12 @@ def _zone_equip(prefix, n=0):
     assets = A.load_assets()
     zones = assets["zones"] if assets else None
     equip = assets["equip"] if assets else None
-    zl = ["(선택 안 함)"] + ([f"{r['구역ID']} · {r['구역명']}" for _, r in zones.iterrows()]
-                             if zones is not None else [])
+    zl = ["(선택 안 함)", OTHER] + ([f"{r['구역ID']} · {r['구역명']}" for _, r in zones.iterrows()]
+                                   if zones is not None else [])
     zp = st.selectbox("📍 구역", zl, key=f"{prefix}_zone_{n}")
-    zid = "" if zp.startswith("(") else zp.split(" · ")[0]
+    zid = "" if zp.startswith("(") or zp == OTHER else zp.split(" · ")[0]
+    zcustom = st.text_input("📍 장소 직접 입력", key=f"{prefix}_zcustom_{n}",
+                            placeholder="예: Esse Rose Spa 입구") if zp == OTHER else ""
     el = ["(설비 아님 / 모름)"]
     if equip is not None and zid:
         el += [f"{r['설비ID']} · {r['설비명']}" for _, r in equip[equip["구역ID"] == zid].iterrows()]
@@ -29,10 +32,13 @@ def _zone_equip(prefix, n=0):
         if len(kw) >= 2:
             near = equip[(equip["구역ID"] != zid) & equip["위치 상세"].fillna("").str.contains(kw, regex=False)]
             el += [f"{r['설비ID']} · {r['설비명']} ({kw})" for _, r in near.iterrows()]
+    if zp != OTHER:
+        el.append(OTHER)
     ep = st.selectbox("⚙️ 설비", el, key=f"{prefix}_equip_{n}")
-    eid = "" if ep.startswith("(") else ep.split(" · ")[0]
-    where = " / ".join(x for x in (zp if zid else "", ep if eid else "") if x)
-    return zid, eid, where
+    eid = "" if ep.startswith("(") or ep == OTHER else ep.split(" · ")[0]
+    ecustom = st.text_input("⚙️ 설비 직접 입력", key=f"{prefix}_ecustom_{n}",
+                            placeholder="예: 입구 자동문") if ep == OTHER else ""
+    return zid, eid, where_text(zp, zid, zcustom, ep, eid, ecustom)
 
 
 def _todo_form(me, after_mode=False):

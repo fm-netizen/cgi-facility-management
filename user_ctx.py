@@ -13,10 +13,7 @@ import streamlit as st
 
 def workers():
     import wo_store as ws
-    d = ws.load_all()
-    if d is None:
-        return None
-    return d["workers"]
+    return ws.load_workers()          # 10분 캐시 (작업자 목록은 자주 안 바뀜)
 
 
 def is_manager(role) -> bool:

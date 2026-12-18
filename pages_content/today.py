@@ -6,12 +6,14 @@ import pandas as pd
 import streamlit as st
 
 from pages_content.field_input import _check_pin
-from todo_store import add_note, load_todos, set_assignee, today
+from todo_store import ALREADY_MSG, add_assignee, add_note, load_todos, set_assignee, today
 from user_ctx import current_user, is_manager, login_role, workers
 import photo_store as ps
 import wo_store as ws
 
 LEAD_TAG = "[팀장 요청]"
+FLAG_OPEN = "⚠ 미완료 — 완료 보고 필요"            # 시간만 입력하고 작업지시서를 닫지 않은 건 (표시만)
+FLAG_MISMATCH = "⚠ 불일치: 할 일 완료·작업지시서 열림"   # 표시만, 자동 수정하지 않음
 PAGE = 10   # 목록은 10개씩
 
 
@@ -320,7 +322,7 @@ def show():
 
     # 2. 한 줄 요약
     bits = []
-    if rdata is not None:
+    if rdata is not None and not rdata.get("busy"):
         done_n, all_n = routine.counts(rdata, me)
         bits.append(f"🔁 반복 **{done_n}/{all_n}** 완료")
     bits += [f"📋 오늘 할 일 **{len(mine_now)}건**", f"⏰ 지연 **{late}**", f"🚨 긴급 **{int(urgent.sum())}**"]
@@ -462,6 +464,23 @@ def _claim(r, me, actor):
     return set_assignee(int(cur["_row"]), me, note, actor, cur["비고"], number=cur["번호"])
 
 
+def _owners(text):
+    return [x.strip() for x in str(text or "").replace("/", ",").split(",") if x.strip()]
+
+
+def _join(r, me, actor):
+    """👥 같이 하기 — 담당자가 있는 일에 내 이름만 추가. 저장 직전 시트를 다시 읽어 확인(덮어쓰기 없음)."""
+    note = "담당 추가" if actor == me else f"담당 추가 → {me} (팀장 대리)"
+    ok, msg = add_assignee(str(r["번호"]), me, note, actor)
+    if ok and msg != ALREADY_MSG:
+        try:
+            import notify
+            notify.slack_team(f"👥 #{r['번호']} {r['할 일']} — {me} 님이 같이 합니다 (기존 담당: {r['담당자']})")
+        except Exception:
+            pass
+    return ok, msg
+
+
 def _team_search(open_df, me, role, t):
     """👥 팀 전체 ▸ 할 일 — 내 것 제외 목록·검색, 처리 완료(실제 작업자 기록), 내가 맡기."""
     from todo_store import update_status
@@ -489,7 +508,7 @@ def _team_search(open_df, me, role, t):
                + " " + base["담당자"].fillna("")).str.lower()
         others = _sort_mine(base[(base["번호"].astype(str) == k) | hay.str.contains(k, regex=False)], t)
     st.caption(f"{len(others)}건" + (f" (맨 위 {npool}건은 담당 없는 '공용')" if npool else "")
-               + " · 줄을 누르면 처리 완료·내가 맡기가 나옵니다 (지연 건 포함)")
+               + " · 줄을 누르면 처리 완료·내가 맡기·같이 하기가 나옵니다 (지연 건 포함)")
     if others.empty:
         st.caption("해당 기간 할 일 없음")
         return
@@ -505,6 +524,15 @@ def _team_search(open_df, me, role, t):
             st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
             _close("tbl_team")
             st.rerun()
+    elif r["상태"] != "완료" and me not in _owners(r["담당자"]):
+        label = "👥 같이 하기" if actor == me else f"👥 {me}도 같이 하기 (팀장 대리)"
+        if st.button(label, key=f"j_{r['번호']}", width="stretch", type="primary"):
+            ok, msg = _join(r, me, actor)
+            st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
+            _close("tbl_team")
+            st.rerun()
+        st.caption(f"기존 담당({r['담당자']})은 그대로 두고 내 이름만 추가합니다. "
+                   "추가하면 내 할 일에서 작업 화면으로 시작·시간·■ 완료 보고를 할 수 있습니다.")
     with st.form(f"ts_form_{r['번호']}"):
         st.markdown(f"**#{r['번호']} {r['할 일']}**  \n담당 {r['담당자'] or '팀 공용'} · "
                     f"{_due_txt(r['마감일'], t)} · {r['상태']}")
@@ -554,6 +582,14 @@ def _my_record(df, me, t):
 
     segs = pd.DataFrame()
     d = ws.load_all()
+    open_by_todo, flag_wo = {}, set()           # 열린 작업지시서 표시용 (읽기 추가 없음 — 이미 읽은 d 사용)
+    if d is not None and not d["wo"].empty:
+        ow = d["wo"][d["wo"]["상태"].isin(ws.OPEN_WO)]
+        for _, w in ow.iterrows():
+            if w["할일#"]:
+                open_by_todo.setdefault(str(w["할일#"]), []).append(w["WO번호"])
+        running = set(d["log"][d["log"]["종료"].isna()]["WO번호"]) if not d["log"].empty else set()
+        flag_wo = set(ow[ow["상태"].isin(["진행 중", "일시정지"])]["WO번호"]) - running
     if d is not None and not d["log"].empty:
         log = d["log"]
         log = log[(log["기록자"] == me) & log["시작"].map(lambda x: pd.notna(x) and x.date() >= since)]
@@ -571,6 +607,7 @@ def _my_record(df, me, t):
                 "_k": log["시작"],
                 "_no": log["WO번호"].map(lambda n: str(wo.at[n, "할일#"]) if n in wo.index else ""),
                 "_id": log["로그ID"],
+                "_wo": log["WO번호"],
             })
 
     hrs = float(segs["시간(h)"].sum()) if not segs.empty else 0.0
@@ -595,20 +632,22 @@ def _my_record(df, me, t):
         rows.append({"_k": pd.Timestamp(r["완료일"]) + pd.Timedelta(hours=23, minutes=59),
                      "날짜": f"{r['완료일']:%m/%d}", "구분": "✅",
                      "내용": f"#{r['번호']} {r['할 일']}", "시간": tm,
-                     "_pick": f"T:{r['번호']}"})
+                     "_pick": f"T:{r['번호']}",
+                     "_flag": FLAG_MISMATCH if open_by_todo.get(str(r["번호"])) else ""})
         if not mine.empty:
             segs = segs.drop(mine.index)
     if not segs.empty:
         for _, r in segs.iterrows():
             rows.append({"_k": r["_k"], "날짜": r["날짜"], "구분": "⏱",
                          "내용": r["할 일"], "시간": f"{r['시작']}–{r['종료']} {r['시간(h)']:.1f}h",
-                         "_pick": f"L:{r['_id']}"})
+                         "_pick": f"L:{r['_id']}",
+                         "_flag": FLAG_OPEN if r["_wo"] in flag_wo else ""})
     for x in routines:
         s0, e0 = x["시작"], x["종료"]
         tm = f"{ws.t12(s0)}–{ws.t12(e0)} {x['소요(분)'] / 60:.1f}h" if s0 else f"{x['소요(분)'] / 60:.1f}h"
         rows.append({"_k": pd.Timestamp(e0), "날짜": f"{e0:%m/%d}", "구분": "🔁",
                      "내용": f"{x['코드']} {x['업무']}" + (f" {x['예정시각']}" if x["예정시각"] else ""),
-                     "시간": tm, "_pick": f"R:{x['키']}"})
+                     "시간": tm, "_pick": f"R:{x['키']}", "_flag": ""})
     if st.session_state.get("rec_for") != me:
         st.session_state.pop("rec_pick", None)
         st.session_state.rec_for = me
@@ -619,7 +658,8 @@ def _my_record(df, me, t):
         return
     v = pd.DataFrame(rows).sort_values("_k", ascending=False).drop(columns="_k").reset_index(drop=True)
     st.caption("줄을 누르면 작업 이력 전체와 시간·작업자 수정이 나옵니다. (저장 후에도 열려 있음 → ✖ 닫기)")
-    items = [(r["_pick"], f"{r['날짜']} {r['구분']}  {_esc(r['내용'])}" + (f"  ·  {r['시간']}" if r["시간"] else ""))
+    items = [(r["_pick"], f"{r['날짜']} {r['구분']}  {_esc(r['내용'])}" + (f"  ·  {r['시간']}" if r["시간"] else "")
+              + (f"  {r['_flag']}" if r["_flag"] else ""))
              for _, r in v.iterrows()]
     _paged_list(items, "rec", fold=True)
     pick = st.session_state.get("rec_pick")
@@ -789,13 +829,56 @@ def _crew_box(d, wos, me, lead, wo_key):
                 _saved(*ws.set_crew(wo_no, who, _actor() or me, lead))
 
 
+def _go_done(wo_no, me):
+    """작업 화면(완료 보고 칸 펼친 채)으로 이동."""
+    from pages_content import focus
+    focus.open_focus(wo_no, me)
+    st.session_state.focus_mode = "done"
+
+
+def _routine_editor(key, me, t):
+    """🔁 반복 업무 기록 수정 — 본인(rs.MEMBER_EDIT_UNTIL 까지) 또는 팀장. 시작>종료·지금 이후만 차단."""
+    import routine_store as rs
+    actor = _actor() or me
+    lead = is_manager(login_role())
+    rec = rs.get_record(key)
+    with st.container(border=True):
+        _head(f"**🔁 반복 업무 기록** · {key.replace('|', ' · ')}")
+        if rec is None:
+            st.caption("기록을 찾지 못했습니다. 새로고침 후 다시 시도하세요.")
+            return
+        if not rs.can_edit(rec["작업자"], actor, lead, t):
+            st.caption("본인 수정 기간이 끝났습니다 — 팀장에게 요청하세요 (팀 전체 ▸ 관리 ▸ 반복 기록 수정)."
+                       if rec["작업자"] == actor else
+                       "다른 사람의 기록은 팀장만 수정할 수 있습니다 (팀 전체 ▸ 관리 ▸ 반복 기록 수정).")
+            return
+        if not lead:
+            st.caption(f"본인 기록은 {rs.MEMBER_EDIT_UNTIL:%m/%d}까지 직접 수정할 수 있습니다 (임시). 수정 내용은 비고에 남습니다.")
+        n = st.session_state.get("rec_n", 0)
+        k = f"{key}_{n}"
+        names = list(dict.fromkeys(_names() + [rec["작업자"]]))
+        s0 = rec["시작"] or datetime.combine(t, datetime.min.time())
+        e0 = rec["종료"] or s0
+        with st.form(f"rt_own_{k}"):
+            worker = st.selectbox("작업자", names, index=names.index(rec["작업자"]) if rec["작업자"] in names else 0,
+                                  key=f"rto_w_{k}")
+            c1, c2 = st.columns(2)
+            sd = c1.date_input("시작 날짜", value=s0.date(), max_value=t, key=f"rto_sd_{k}")
+            st_ = c2.time_input("시작 시각", value=s0.time(), step=60, format="12h", key=f"rto_st_{k}")
+            c3, c4 = st.columns(2)
+            ed = c3.date_input("종료 날짜", value=e0.date(), max_value=t, key=f"rto_ed_{k}")
+            et = c4.time_input("종료 시각", value=e0.time(), step=60, format="12h", key=f"rto_et_{k}")
+            memo = st.text_input("메모 (비고에 덧붙임, 선택)", key=f"rto_m_{k}")
+            if st.form_submit_button("💾 수정 저장", type="primary", width="stretch"):
+                _saved(*rs.edit_record(key, actor, lead, worker, datetime.combine(sd, st_),
+                                       datetime.combine(ed, et), memo))
+
+
 def _record_editor(pick, df, d, me):
     kind, key = pick.split(":", 1)
     t = today()
-    if kind == "R":                         # 반복 업무 기록 — 수정은 팀장(팀 전체 ▸ 관리)
-        with st.container(border=True):
-            _head(f"**🔁 반복 업무 기록** · {key.replace('|', ' · ')}")
-            st.caption("작업자·시간 수정은 팀장에게 요청하세요 (팀 전체 ▸ 관리 ▸ 반복 기록 수정).")
+    if kind == "R":                         # 반복 업무 기록 — 본인(임시 기간) 또는 팀장이 수정
+        _routine_editor(key, me, t)
         return
     if d is None:
         return
@@ -823,6 +906,15 @@ def _record_editor(pick, df, d, me):
             _head(f"**#{r['번호']} {r['할 일']}**")
         else:
             _head(f"**{wo_key}**")
+        open_w = wos[wos["상태"].isin(ws.OPEN_WO)]
+        if not open_w.empty:                # 열린 작업지시서 → 완료 보고 진입 (표시·이동만, 자동 수정 없음)
+            w0 = open_w.iloc[-1]
+            if kind == "T":
+                st.warning(f"{FLAG_MISMATCH} — {w0['WO번호']}({w0['상태']}). 필요하면 아래 버튼으로 완료 보고를 하세요.")
+            elif w0["상태"] in ("진행 중", "일시정지"):
+                st.warning(f"{FLAG_OPEN} — {w0['WO번호']}({w0['상태']})")
+            st.button(f"■ 완료 보고 — {w0['WO번호']}", key=f"rec_done_{w0['WO번호']}", on_click=_go_done,
+                      args=(w0["WO번호"], me), width="stretch", type="primary")
         _history(segs, who, lead)
         _seg_picker(segs, pick, who, lead, t)
         if r is not None:

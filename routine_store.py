@@ -9,11 +9,13 @@
 """
 import re
 import threading
-from datetime import datetime, timedelta
+import time
+from datetime import date, datetime, timedelta
 
 import streamlit as st
 
 import wo_store as ws
+from sheets_helper import SheetsBusy, api_status
 
 SHEET_TPL = "🔁 반복 템플릿"
 SHEET_REC = "🔁 반복 업무"
@@ -24,16 +26,62 @@ REC_COLS = ["키", "날짜", "코드", "업무", "회차", "예정시각", "대�
             "소요(분)", "작업자", "구간시작", "사후", "비고", "지연 표시"]
 DAYS = ["월", "화", "수", "목", "금", "토", "일"]
 MISS_AFTER_MIN = 30          # 예정 시각 + 30분 지나도 시작 안 했으면 '미실시'
+# v1.9.11 임시 규칙: 이 날짜까지는 팀원이 본인의 반복 업무 기록을 직접 수정할 수 있다(지나면 팀장만).
+MEMBER_EDIT_UNTIL = date(2027, 1, 31)
+WINDOW_DAYS = 35             # 화면용으로 읽는 최근 기록 범위(일) — '내가 한 일' 최대 30일 + 여유
+READ_TTL = 30                # 기록 읽기 캐시(초). 저장 직후에는 즉시 비운다
+TPL_TTL = 600                # 템플릿 캐시(초)
 
 ST_WAIT, ST_RUN, ST_PAUSE, ST_DONE = "대기", "진행 중", "일시정지", "완료"
 V_DONE, V_MISS, V_GAP = "완료", "미실시", "기록 누락"   # 화면용 상태 구분 (+ 대기·진행 중·일시정지)
 
 _LOCK = threading.Lock()    # 같은 서버 안의 동시 접속에서 생성 중복 방지
+_RLK = threading.RLock()    # 읽기 캐시 보호
 _NCOL = len(REC_COLS)
+_LAY = {"idx": {c: i for i, c in enumerate(REC_COLS)}}      # 열 이름 → 위치 (머리글을 읽으면 갱신)
+_RC = {"t": 0.0, "rows": None, "hint": None, "stale": False}
+_TC = {"t": 0.0, "v": None}
+
+
+def _letter(i):
+    return chr(65 + i)
 
 
 def _col(name):
-    return chr(65 + REC_COLS.index(name))
+    return _letter(_LAY["idx"][name])
+
+
+def _last_col():
+    return _letter(max(_LAY["idx"].values()))
+
+
+def _apply_header(head):
+    """머리글 이름으로 열 위치를 정한다. 이름이 하나라도 없으면 기본 순서를 쓴다."""
+    names = [str(h).strip() for h in head]
+    if all(c in names for c in REC_COLS):
+        _LAY["idx"] = {c: names.index(c) for c in REC_COLS}
+
+
+def _parse(raw):
+    raw, idx = list(raw), _LAY["idx"]
+    return {c: (raw[idx[c]] if idx[c] < len(raw) else "") for c in REC_COLS}
+
+
+def clear_caches():
+    """읽기 캐시를 비운다 (저장 직후·테스트)."""
+    with _RLK:
+        _RC.update(t=0.0, rows=None, hint=None, stale=False)
+        _TC.update(t=0.0, v=None)
+        _LAY["idx"] = {c: i for i, c in enumerate(REC_COLS)}
+
+
+def _invalidate():
+    _RC["t"] = 0.0
+
+
+def is_stale():
+    """마지막 읽기가 실패해 이전에 읽은 내용을 보여주는 중인지."""
+    return bool(_RC["stale"])
 
 
 # ── 템플릿 ────────────────────────────────────────────────────
@@ -64,13 +112,24 @@ def _ss():
 
 
 def load_template():
-    """템플릿 목록. 탭이 없거나 연결 안 되면 None."""
+    """템플릿 목록(10분 캐시). 탭이 없거나 연결 안 되면 None. 시트 접속이 몰리면 SheetsBusy."""
+    if _TC["v"] is not None and time.monotonic() - _TC["t"] < TPL_TTL:
+        return _TC["v"]
+    v = _load_template_raw()
+    if v is not None:
+        _TC.update(t=time.monotonic(), v=v)
+    return v
+
+
+def _load_template_raw():
     try:
         ss = _ss()
         if ss is None:
             return None
         rows = ss.worksheet(SHEET_TPL).get_all_values()
-    except Exception:
+    except Exception as e:
+        if isinstance(e, SheetsBusy) or api_status(e):
+            raise
         return None
     if not rows:
         return []
@@ -120,7 +179,9 @@ def _rec_sheet(create=False):
         return None
     try:
         return ss.worksheet(SHEET_REC)
-    except Exception:
+    except Exception as e:
+        if isinstance(e, SheetsBusy) or api_status(e):
+            raise                              # 접속 문제를 '탭 없음'으로 오해해 새 탭을 만들지 않는다
         if not create:
             return None
     sh = ss.add_worksheet(SHEET_REC, rows=2000, cols=_NCOL)
@@ -128,13 +189,10 @@ def _rec_sheet(create=False):
     return sh
 
 
-def _row_vals(r):
-    return (list(r) + [""] * _NCOL)[:_NCOL]
-
-
 def _put(sh, row, updates):
     sh.batch_update([{"range": f"{_col(k)}{row}", "values": [[v]]} for k, v in updates.items()],
                     value_input_option="RAW")
+    _invalidate()
 
 
 def _num(v):
@@ -145,11 +203,69 @@ def _num(v):
 
 
 def _locate(sh, key):
-    keys = sh.col_values(1)
+    keys = sh.col_values(_LAY["idx"]["키"] + 1)
     if key not in keys:
         raise LookupError("기록을 찾지 못했습니다. 새로고침 후 다시 시도하세요.")
     row = keys.index(key) + 1
-    return row, dict(zip(REC_COLS, _row_vals(sh.row_values(row))))
+    return row, _parse(sh.row_values(row))
+
+
+def _cutoff():
+    return f"{ws.today() - timedelta(days=WINDOW_DAYS):%Y-%m-%d}"
+
+
+def _fetch(sh):
+    """최근 WINDOW_DAYS 일 기록을 읽는다 — 보통 요청 1번(머리글 + 범위 batchGet).
+    범위 시작 행(hint)을 기억해 두고, 맞지 않으면 날짜 열을 읽어 다시 찾는다(요청 2번)."""
+    cut = _cutoff()
+    hint, rows = _RC["hint"], None
+    if hint:
+        vr = sh.batch_get([f"A1:{_last_col()}1", f"A{hint}:{_last_col()}"])
+        head = (vr[0][0] if vr and vr[0] else []) if vr else []
+        if head:
+            _apply_header(head)
+        di = _LAY["idx"]["날짜"]
+        got = [list(r) for r in vr[1]] if len(vr) > 1 else []
+        first = str(got[0][di]).strip()[:10] if got and len(got[0]) > di else ""
+        if got and (hint == 2 or (first and first <= cut)):
+            rows = got
+    if rows is None:
+        _apply_header(sh.row_values(1))                 # 머리글 이름으로 열 위치 확정 (처음·재탐색 때만)
+        di = _LAY["idx"]["날짜"]
+        col = sh.col_values(di + 1)
+        hint = next((i + 1 for i, v in enumerate(col) if i >= 1 and str(v).strip()[:4].isdigit()
+                     and str(v).strip()[:10] >= cut), None)
+        if hint is None:
+            hint = max(len(col) + 1, 2)
+        vr = sh.batch_get([f"A1:{_last_col()}1", f"A{hint}:{_last_col()}"])
+        rows = [list(r) for r in vr[1]] if len(vr) > 1 else []
+    out = []
+    for i, raw in enumerate(rows):
+        r = _parse(raw)
+        r["_row"] = hint + i
+        out.append(r)
+    firsts = [r["_row"] for r in out if str(r["날짜"]).strip()[:10] >= cut and str(r["날짜"]).strip()[:4].isdigit()]
+    _RC["hint"] = min(firsts) if firsts else hint + len(out)
+    return out
+
+
+def _recent(force=False):
+    """최근 기록(문자열 dict 목록, 캐시 READ_TTL초). 읽기에 실패하면 이전에 읽은 내용을 돌려준다."""
+    with _RLK:
+        if not force and _RC["rows"] is not None and time.monotonic() - _RC["t"] < READ_TTL:
+            return _RC["rows"]
+        sh = _rec_sheet()
+        if sh is None:
+            return []
+        try:
+            rows = _fetch(sh)
+        except Exception as e:
+            if _RC["rows"] is not None and (isinstance(e, SheetsBusy) or api_status(e)):
+                _RC["stale"] = True
+                return _RC["rows"]
+            raise
+        _RC.update(rows=rows, t=time.monotonic(), stale=False)
+        return rows
 
 
 def ensure_today():
@@ -168,11 +284,13 @@ def ensure_today():
             sh = _rec_sheet(create=True)
             if sh is None:
                 return -1
-            have = set(sh.col_values(1))
+            have = {r["키"] for r in _recent(force=True)}       # 쓰기 직전 최신 키 (중복 방지)
             new = [i for i in items if i["키"] not in have]
             if new:
-                sh.append_rows([[i.get(c, "") if c not in ("상태",) else ST_WAIT for c in REC_COLS]
-                                for i in new], value_input_option="RAW")
+                idx = _LAY["idx"]
+                sh.append_rows([[(i.get(c, "") if c != "상태" else ST_WAIT) for c in
+                                 sorted(REC_COLS, key=idx.get)] for i in new], value_input_option="RAW")
+                _invalidate()
                 n = len(new)
     st.session_state["_rt_gen"] = d
     return n
@@ -194,12 +312,14 @@ def add_manual(code, who):
             sh = _rec_sheet(create=True)
             if sh is None:
                 return False, "Sheets 미연결"
-            if key in set(sh.col_values(1)):
+            if key in {r["키"] for r in _recent(force=True)}:
                 return True, f"{code} 은(는) 오늘 이미 있습니다."
             rec = {"키": key, "날짜": f"{d:%Y-%m-%d}", "코드": code, "업무": t["업무"], "회차": 1,
                    "예정시각": "", "대표담당": who, "상태": ST_WAIT, "비고": "수동 추가",
                    "지연 표시": "Y" if t["late"] else "N"}
-            sh.append_rows([[rec.get(c, "") for c in REC_COLS]], value_input_option="RAW")
+            idx = _LAY["idx"]
+            sh.append_rows([[rec.get(c, "") for c in sorted(REC_COLS, key=idx.get)]], value_input_option="RAW")
+            _invalidate()
         return True, f"➕ {code} {t['업무']} 오늘 분 추가"
     except Exception as e:
         return False, f"추가 실패: {e}"
@@ -230,22 +350,15 @@ def verdict(rec, t=None):
 
 
 def load_records():
-    """오늘 분 + 어제의 미완료 시작 건만 읽음 (날짜 열 하나로 범위를 찾아 그 범위만 읽는다).
+    """오늘 분 + 어제의 미완료 시작 건만 (최근 기록 캐시에서 고름).
     반환: list[dict] — 시트 행 번호는 '_row', 화면 상태는 '_v'."""
-    sh = _rec_sheet()
-    if sh is None:
-        return []
     t = ws.now()
     want = {f"{t.date():%Y-%m-%d}", f"{t.date() - timedelta(days=1):%Y-%m-%d}"}
-    dates = sh.col_values(2)
-    hit = [i + 1 for i, v in enumerate(dates) if str(v).strip()[:10] in want]
-    if not hit:
-        return []
-    a, b = min(hit), max(hit)
-    rows = sh.get(f"A{a}:{_col(REC_COLS[-1])}{b}") or []
     out, seen = [], set()
-    for i, raw in enumerate(rows):
-        r = dict(zip(REC_COLS, _row_vals(raw)))
+    for src in _recent():
+        if str(src["날짜"]).strip()[:10] not in want:
+            continue
+        r = dict(src)
         if not r["키"] or r["키"] in seen:
             continue                          # 동시 생성으로 생긴 중복 행은 첫 줄만 사용
         seen.add(r["키"])
@@ -259,7 +372,6 @@ def load_records():
             r[c] = ws.to_dt(r[c])
         r["소요(분)"] = _num(r["소요(분)"])
         r["회차"] = int(_num(r["회차"]) or 1)
-        r["_row"] = a + i
         r["_v"] = verdict(r, t)
         out.append(r)
     return out
@@ -435,23 +547,65 @@ def edit(key, worker, day, s_t, e_t, actor):
         return False, f"수정 실패: {e}"
 
 
+def get_record(key):
+    """최근 기록 캐시에서 키로 한 건 (시작·종료 datetime 변환). 없으면 None."""
+    for src in _recent():
+        if src["키"] == key:
+            r = dict(src)
+            r["시작"], r["종료"] = ws.to_dt(r["시작"]), ws.to_dt(r["종료"])
+            r["소요(분)"] = _num(r["소요(분)"])
+            return r
+    return None
+
+
+def can_edit(owner, actor, lead, today=None):
+    """반복 업무 기록 수정 권한: 팀장은 모두, 팀원은 본인 기록만 MEMBER_EDIT_UNTIL 까지."""
+    if lead:
+        return True
+    return bool(actor) and owner == actor and (today or ws.today()) <= MEMBER_EDIT_UNTIL
+
+
+def edit_record(key, actor, lead, worker, start, end, memo=""):
+    """본인(또는 팀장) 수정: 작업자·시작·종료(datetime)·메모. 시작>종료, 지금 이후 시각만 차단한다.
+    비고에 '수정: 이름 M/D' 를 덧붙인다. 행은 키로 다시 찾는다."""
+    try:
+        sh = _rec_sheet()
+        if sh is None:
+            return False, "Sheets 미연결"
+        row, rec = _locate(sh, key)
+        if not can_edit(rec["작업자"], actor, lead):
+            return False, ("수정 권한이 없습니다 — 본인 기록만 수정할 수 있습니다 (팀장에게 요청하세요)."
+                           if not lead and rec["작업자"] != actor else
+                           "본인 수정 기간이 끝났습니다 — 팀장에게 요청하세요.")
+        if start > end:
+            return False, "시작이 종료보다 늦습니다."
+        if end > ws.now():
+            return False, "지금 이후의 시각은 입력할 수 없습니다."
+        mins = round((end - start).total_seconds() / 60, 1)
+        cur = str(rec["비고"] or "")
+        tag = f"수정: {actor} {ws.now():%m/%d}"
+        if worker != rec["작업자"]:
+            tag += f" (작업자 {rec['작업자'] or '-'}→{worker})"
+        if memo.strip():
+            tag += f" · {memo.strip()}"
+        _put(sh, row, {"상태": ST_DONE, "시작": ws.fmt_dt(start), "종료": ws.fmt_dt(end), "소요(분)": mins,
+                       "작업자": worker, "구간시작": "", "비고": f"{cur} / {tag}" if cur else tag})
+        return True, f"✏ {_stamp(rec)} 수정 저장 ({mins:.0f}분, {worker})"
+    except Exception as e:
+        return False, f"수정 실패: {e}"
+
+
 def load_done_by(who, since):
-    """who 가 since(날짜) 이후 끝낸 반복 업무 — '내가 한 일'용. 날짜 열로 범위를 찾아 그 범위만 읽는다.
-    (야간 업무가 since 당일 새벽에 끝난 경우를 위해 하루 앞부터 읽고 종료 날짜로 거른다.)
+    """who 가 since(날짜) 이후 끝낸 반복 업무 — '내가 한 일'용 (최근 기록 캐시에서 고름).
+    (야간 업무가 since 당일 새벽에 끝난 경우를 위해 하루 앞부터 보고 종료 날짜로 거른다.)
     같은 키는 한 번만 센다. 반환: list[dict] (시작·종료 datetime, 소요(분) float)."""
-    sh = _rec_sheet()
-    if sh is None:
-        return []
     lo = f"{since - timedelta(days=1):%Y-%m-%d}"
-    dates = sh.col_values(2)
-    hit = [i + 1 for i, v in enumerate(dates) if len(str(v).strip()) >= 10 and str(v).strip()[:10] >= lo
-           and str(v).strip()[:4].isdigit()]
-    if not hit:
-        return []
-    rows = sh.get(f"A{min(hit)}:{_col(REC_COLS[-1])}{max(hit)}") or []
     out, seen = [], set()
-    for raw in rows:
-        r = dict(zip(REC_COLS, _row_vals(raw)))
+    for src in _recent():
+        ds = str(src["날짜"]).strip()[:10]
+        if not ds[:4].isdigit() or ds < lo:
+            continue
+        r = dict(src)
         if not r["키"] or r["키"] in seen or r["작업자"] != who or not r["종료"]:
             continue
         seen.add(r["키"])

@@ -35,9 +35,22 @@ def _worksheet():
     return client.open_by_key(TODO_SPREADSHEET_ID).worksheet(TODO_SHEET_NAME)
 
 
-@st.cache_data(ttl=60, show_spinner="할 일 목록 불러오는 중...")
+_LAST = {}
+
+
 def load_todos():
-    """할 일 목록 DataFrame 반환. 미연결/오류 시 None."""
+    """할 일 목록 DataFrame (60초 캐시). 미연결/오류 시 마지막 정상값, 없으면 None.
+    실패 결과를 캐시에 남기지 않는다(다음 화면에서 바로 다시 시도)."""
+    df = _load_todos_cached()
+    if df is None:
+        _load_todos_cached.clear()
+        return _LAST.get("df")
+    _LAST["df"] = df
+    return df
+
+
+@st.cache_data(ttl=60, show_spinner="할 일 목록 불러오는 중...")
+def _load_todos_cached():
     try:
         ws = _worksheet()
         if ws is None:
@@ -47,6 +60,9 @@ def load_todos():
         st.session_state["todo_error"] = str(e)
         return None
     return to_frame(values)
+
+
+load_todos.clear = _load_todos_cached.clear
 
 
 def to_frame(values):
@@ -229,6 +245,54 @@ def set_assignee(sheet_row, name, note="", author="", current_note="", number=No
             ws.update(range_name=f"K{sheet_row}", values=[[merged]], value_input_option="USER_ENTERED")
         load_todos.clear()
         return True, f"담당: {name}"
+    except Exception as e:
+        return False, f"저장 실패: {e}"
+
+
+ALREADY_MSG = "이미 담당자에 포함돼 있습니다"
+
+
+def _split_names(text):
+    import re as _re
+    return [x.strip() for x in _re.split(r"[,/]", str(text or "")) if x.strip()]
+
+
+def add_assignee(number, name, note="담당 추가", author=""):
+    """담당자(P열)에 name 을 추가한다 — 기존 담당자는 유지, 덮어쓰지 않는다.
+    #번호로 행을 다시 찾고, 쓰기 직전에 그 행의 번호·상태·담당자·비고를 머리글 이름으로 다시 읽는다.
+    이미 포함이면 ALREADY_MSG(저장 안 함), 완료된 건은 거부. 반환 (성공, 메시지)."""
+    try:
+        ws = _worksheet()
+        if ws is None:
+            return False, "Sheets 미연결"
+        row = _locate(ws, 0, number)
+        if row is None:
+            load_todos.clear()
+            return False, f"#{number}을(를) 찾지 못했습니다 — 새로고침 후 다시 시도하세요"
+        vr = ws.batch_get([f"A{HEADER_ROW}:S{HEADER_ROW}", f"A{row}:S{row}"])
+        head = [str(h).strip() for h in (vr[0][0] if vr and vr[0] else [])]
+        cells = list(vr[1][0]) if len(vr) > 1 and vr[1] else []
+        pos = {c: (head.index(c) if c in head else COLUMNS.index(c)) for c in ("번호", "상태", "비고", "담당자")}
+
+        def cell(c):
+            return str(cells[pos[c]]).strip() if pos[c] < len(cells) else ""
+        if cell("번호") != str(number).strip():
+            load_todos.clear()
+            return False, f"#{number}을(를) 찾지 못했습니다 — 새로고침 후 다시 시도하세요"
+        if cell("상태") == "완료":
+            return False, "이미 완료된 일입니다"
+        names = _split_names(cell("담당자"))
+        if name in names:
+            return True, ALREADY_MSG
+        t = today()
+        tag = f"{t.month}/{t.day} {author}: {note}" if author else f"{t.month}/{t.day}: {note}"
+        cur = cell("비고")
+        letter = lambda c: chr(65 + pos[c])
+        ws.batch_update([{"range": f"{letter('담당자')}{row}", "values": [[", ".join(names + [name])]]},
+                         {"range": f"{letter('비고')}{row}", "values": [[f"{cur} / {tag}" if cur else tag]]}],
+                        value_input_option="USER_ENTERED")
+        load_todos.clear()
+        return True, f"담당 추가: {', '.join(names + [name])}"
     except Exception as e:
         return False, f"저장 실패: {e}"
 

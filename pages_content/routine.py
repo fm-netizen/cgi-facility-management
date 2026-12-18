@@ -173,10 +173,17 @@ def ws_names():
 
 # ── 오늘 화면에서 부르는 구역들 ────────────────────────────────
 def load_today():
-    """오늘 분 생성·읽기. 반환: {"recs": [...]} · 템플릿 탭이 없거나 미연결이면 None."""
-    if rs.ensure_today() < 0:
-        return None
-    return {"recs": rs.load_records()}
+    """오늘 분 생성·읽기. 반환: {"recs": [...]} · 템플릿 탭이 없거나 미연결이면 None.
+    시트 접속이 몰려 읽지 못하면 {"recs": [], "busy": True} (화면에는 안내만, 오류 표시 없음)."""
+    from sheets_helper import SheetsBusy, api_status
+    try:
+        if rs.ensure_today() < 0:
+            return None
+        return {"recs": rs.load_records(), "stale": rs.is_stale()}
+    except Exception as e:
+        if isinstance(e, SheetsBusy) or api_status(e):
+            return {"recs": [], "busy": True}
+        raise
 
 
 def split_mine(data, me):
@@ -219,8 +226,13 @@ def mine_section(me, data):
     if data is None:
         st.caption("🔁 반복 업무: '🔁 반복 템플릿' 탭이 없어 표시하지 않습니다 (SUMMARY.md 참고).")
         return
+    if data.get("busy"):
+        st.info("🔁 반복 업무를 지금 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.")
+        return
     mine, _ = split_mine(data, me)
     st.markdown(_CSS, unsafe_allow_html=True)
+    if data.get("stale"):
+        st.caption("⏳ 시트 접속이 몰려 방금 전에 읽은 내용을 보여줍니다.")
     st.subheader(f"🔁 반복 업무 — 내 담당 ({len({(r['날짜'], r['코드']) for r in mine})})")
     with st.container(key="rtlist"):
         if not mine:
@@ -235,6 +247,9 @@ def team_view(me, data):
     now = ws.now()
     if data is None:
         st.caption("'🔁 반복 템플릿' 탭이 없습니다.")
+        return
+    if data.get("busy"):
+        st.info("잠시 후 다시 시도해 주세요.")
         return
     _, others = split_mine(data, me)
     st.markdown(_CSS, unsafe_allow_html=True)

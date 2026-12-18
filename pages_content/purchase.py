@@ -13,7 +13,7 @@ def show():
     if not _check_pin():
         return
     me = login_user() or st.session_state.get("me") or ""
-    st.caption("자재·부품이 필요할 때 보냅니다. 팀장 이메일로만 전달됩니다 (시험 운영).")
+    st.caption("자재·부품이 필요할 때 보냅니다. 요청하면 팀장의 할 일로 등록되고 팀장에게 전달됩니다 (시험 운영).")
     flash = st.session_state.pop("pr_flash", None)
     if flash:
         (st.success if flash[0] else st.error)(flash[1])
@@ -43,6 +43,14 @@ def show():
 
     df = ps.load_requests()
     lead = is_manager(login_role())
+    if lead and not df.empty:
+        unsent = df[df["이메일"].str.startswith("미발송")]
+        if not unsent.empty:                 # 팀장에게만 경고 (요청자에게는 오류처럼 보이지 않게)
+            import wo_store as ws
+            issues = ps.mail_setup_issues(ws.load_all())
+            st.warning(f"⚠ 메일이 나가지 않은 요청 {len(unsent)}건: " + ", ".join(unsent["요청번호"].head(5))
+                       + " — 직접 확인해 주세요." + (" 빠진 설정: " + " · ".join(issues) + " (값은 여기에 적지 않습니다)."
+                                                if issues else " 메일 설정은 있으니 발송 실패 사유를 확인하세요."))
     if not lead and not df.empty:
         df = df[df["요청자"] == me]
     st.markdown(f"**{'전체' if lead else '내'} 요청** ({len(df)})")
@@ -51,5 +59,9 @@ def show():
     for _, r in df.head(10).iterrows():
         who = f" · {r['요청자']}" if lead else ""
         need = f" · 필요 {r['필요일'][5:]}" if r["필요일"] else ""
+        mail = r["이메일"] or "-"
+        if not lead and mail.startswith("미발송"):
+            mail = "팀장이 확인 후 전달"           # 요청자에게는 오류 문구 대신 안내
+        link = f" · 할 일 #{r['할 일#']}" if r["할 일#"] else ""
         st.caption(f"{r['요청번호']} · {r['요청일시'][5:10]}{who} · **{r['품명']}** × {r['수량']}{need} · "
-                   f"{r['상태']} · 📧 {r['이메일'] or '-'}")
+                   f"{r['상태']}{link} · 📧 {mail}")
