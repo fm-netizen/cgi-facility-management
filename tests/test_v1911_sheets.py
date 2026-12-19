@@ -273,3 +273,46 @@ def test_today_screen_read_counts(monkeypatch):
     assert counts[0] <= 12                      # v1.9.10: 19
     assert counts[1] == 0 and counts[2] == 0    # v1.9.10: 8
     assert counts[3] == 0                       # v1.9.10: 11
+
+
+# ── 실사용 버그: 9열짜리 예전 🛒 탭에 J열 머리글 쓰기 (400) + 재시도 때 범위 이름이 두 번 붙던 문제 ──
+def test_retry_does_not_double_prefix_range(monkeypatch, sleeps):
+    seen = []
+
+    class W:
+        title = "T"
+
+        def batch_update(self, data, **k):
+            seen.append([d["range"] for d in data])
+            for d in data:                                   # gspread 처럼 전달받은 dict 를 직접 고침
+                d["range"] = f"'{self.title}'!{d['range']}"
+            if len(seen) == 1:
+                raise api_err(429)
+    w = sh._WS(W(), sh._SS(type("R", (), {"worksheet": lambda s, t: W()})()), "T")
+    w.batch_update([{"range": "J1", "values": [["x"]]}])
+    assert seen == [["J1"], ["J1"]]
+
+
+def test_purchase_old_9col_tab_gets_columns_added_before_header():
+    import purchase_store as P
+
+    class Old:
+        col_count = 9
+        added = 0
+
+        def row_values(self, n):
+            return P.COLS[:9]
+
+        def add_cols(self, n):
+            Old.added = n
+            Old.col_count += n
+
+        def batch_update(self, data, **k):
+            assert Old.col_count >= 10, "J열에 쓰기 전에 열을 먼저 늘려야 함"
+            self.data = data
+
+    class SS:
+        def worksheet(self, t):
+            return Old()
+    P._sheet(SS())
+    assert Old.added == 1
