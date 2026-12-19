@@ -26,6 +26,10 @@ def _restore():
 def _fresh_caches():
     import routine_store as rs
     _restore()
+    import streamlit as st
+    import purchase_store
+    st.cache_data.clear()                # 앞 테스트의 시트 내용이 캐시로 남지 않게
+    purchase_store.load_requests.clear()
     rs.clear_caches()
     _sh.reset_cache()
     old = (rs.READ_TTL, rs.TPL_TTL, rs.MEMBER_EDIT_UNTIL)

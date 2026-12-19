@@ -153,7 +153,7 @@ st.sidebar.markdown(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.9.11 · 2026-12-18")
+st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.9.12 · 2026-12-19")
 
 # ── Page Router ──────────────────────────────────────────────
 # 새로고침·재접속: 주소에 작업 티켓이 남아 있으면 작업 화면으로 복귀

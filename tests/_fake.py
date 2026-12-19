@@ -18,7 +18,10 @@ class FakeSheet:
             self.batches.append(d)
             a1 = d["range"].split(":")[0]
             m = re.match(r"([A-Z]+)(\d+)$", a1)
-            col = ord(m.group(1)[0]) - 65
+            col = 0
+            for ch in m.group(1):                      # A=0 … Z=25, AA=26 …
+                col = col * 26 + ord(ch) - 64
+            col -= 1
             row = int(m.group(2)) - 1
             while len(self.rows) <= row:
                 self.rows.append([])

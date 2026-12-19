@@ -65,6 +65,14 @@ def result_msg(sent: bool) -> str:
     return "💬 Slack 미설정 — 알림 생략" if why == "미설정" else f"💬 Slack {why} — Webhook 확인 필요"
 
 
+def email_buyer(subject: str, body: str) -> tuple[bool, str]:
+    """구매 담당 이메일(Secrets buyer_email)로 발송. 설정이 없으면 (False, '미설정') — 팀장 주소로 대신 보내지 않는다."""
+    to = str(_secret("buyer_email") or "").strip()
+    if not to:
+        return False, "미설정"
+    return email_lead(subject, body, to=to)
+
+
 def email_lead(subject: str, body: str, to: str = "") -> tuple[bool, str]:
     """팀장 이메일로만 발송 (SMTP). 반환: (성공, 사유). 설정이 없으면 (False, '미설정')."""
     user, pw = _secret("smtp_user"), _secret("smtp_password")

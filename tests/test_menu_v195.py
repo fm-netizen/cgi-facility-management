@@ -53,7 +53,7 @@ def test_after_record_mode_has_done_date_no_checkbox():
 
 
 def test_purchase_saves_row_and_emails_lead_only():
-    at = _run("from pages_content import purchase\npurchase.show()", "작업자", "Jay Choi")
+    at = _run("import streamlit as st\nst.session_state.setdefault('pr_view', '📝 구매 요청')\nfrom pages_content import purchase\npurchase.show()", "작업자", "Jay Choi")
     at.text_input[0].set_value("에어필터 20x25x1")
     at.text_input[1].set_value("4개")
     at.text_input[2].set_value("#146")
@@ -71,7 +71,7 @@ def test_purchase_saves_row_and_emails_lead_only():
 
 
 def test_purchase_requires_item_and_qty():
-    at = _run("from pages_content import purchase\npurchase.show()")
+    at = _run("import streamlit as st\nst.session_state.setdefault('pr_view', '📝 구매 요청')\nfrom pages_content import purchase\npurchase.show()")
     at.text_input[0].set_value("에어필터")
     [b for b in at.button if "요청 보내기" in b.label][0].click()
     at.run()
@@ -80,14 +80,14 @@ def test_purchase_requires_item_and_qty():
 
 
 def test_purchase_without_email_still_saves_and_warns():
-    body = ("import notify\nfrom pages_content import purchase\npurchase.show()")
+    body = ("import notify\nimport streamlit as st\nst.session_state.setdefault('pr_view', '📝 구매 요청')\nfrom pages_content import purchase\npurchase.show()")
     at = _run(body)
     import importlib
     # 이메일 미설정 상황: 실제 email_lead(미설정) 사용
     src = (f"import sys\nsys.path.insert(0, {ROOT!r})\nsys.path.insert(0, {ROOT + '/tests'!r})\n"
            f"import _fake\n_fake.install('팀장','Sung Kang')\nimport importlib, notify\n"
            f"importlib.reload(notify)\nimport purchase_store; purchase_store.notify = notify\n"
-           f"from pages_content import purchase\npurchase.show()")
+           f"import streamlit as st\nst.session_state.setdefault('pr_view', '📝 구매 요청')\nfrom pages_content import purchase\npurchase.show()")
     at = AppTest.from_string(src, default_timeout=60)
     at.run()
     at.text_input[0].set_value("호스")

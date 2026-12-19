@@ -37,6 +37,7 @@ def test_router_shows_friendly_notice_instead_of_red_error():
 # ── 1-D 구매 요청 ─────────────────────────────────────────────────
 TODO_PATCH = """
 import todo_store, streamlit as st
+st.session_state.setdefault('pr_view', '📝 구매 요청')
 _c = st.session_state.setdefault('_todo', [])
 def _fake_add(*a, **k):
     _c.append((a, k)); return True, "#321 등록 완료"
@@ -75,7 +76,7 @@ def test_purchase_assignee_setting_is_one_place():
 
 def test_purchase_todo_failure_does_not_block_request():
     body = ("import todo_store\ndef _bad(*a, **k):\n    raise RuntimeError('x')\ntodo_store.add_todo = _bad\n"
-            "from pages_content import purchase\npurchase.show()")
+            "import streamlit as st\nst.session_state.setdefault('pr_view', '📝 구매 요청')\nfrom pages_content import purchase\npurchase.show()")
     at = _run(body)
     _submit(at)
     rows = at.session_state["_ss"].sheets["🛒 구매 요청"].rows
@@ -105,7 +106,7 @@ def test_existing_requests_still_read_as_request_stage_and_are_not_modified():
     pre = ("import streamlit as st, _fake, purchase_store as P\nss = st.session_state['_ss']\n"
            "if P.SHEET not in ss.sheets:\n    ss.sheets[P.SHEET] = _fake.FakeSheet([P.COLS[:9],\n"
            "      ['PR-2612-001','2026-12-10 09:00','Jay Choi','호스','2','#1','','요청','미발송: 미설정']])\n")
-    at = _run(pre + "from pages_content import purchase\npurchase.show()", "작업자", "Jay Choi")
+    at = _run(pre + "import streamlit as st\nst.session_state.setdefault('pr_view', '📝 구매 요청')\nfrom pages_content import purchase\npurchase.show()", "작업자", "Jay Choi")
     assert any("PR-2612-001" in c.value and "요청" in c.value for c in at.caption)
     rows = at.session_state["_ss"].sheets["🛒 구매 요청"].rows
     assert rows[1] == ['PR-2612-001', '2026-12-10 09:00', 'Jay Choi', '호스', '2', '#1', '', '요청', '미발송: 미설정']

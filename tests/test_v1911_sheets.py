@@ -315,4 +315,4 @@ def test_purchase_old_9col_tab_gets_columns_added_before_header():
         def worksheet(self, t):
             return Old()
     P._sheet(SS())
-    assert Old.added == 1
+    assert Old.added == 20 and Old.col_count == 29      # 2단계: 9열 + 새 열 20개(할 일# 포함)

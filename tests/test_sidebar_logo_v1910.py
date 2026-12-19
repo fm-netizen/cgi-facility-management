@@ -41,7 +41,7 @@ def test_photo_shown_and_title_style():
     assert "font-size:18px'>CGI Facility" in html
     assert "font-size:18px; font-weight:400; color:#666'>Management System" in html
     assert "🏢</span>" not in html          # 사진이 있으면 이모지 그림 없음
-    assert "v1.9.11 · 2026-12-18" in " ".join(c.value for c in at.sidebar.caption)
+    assert "v1.9.12 · 2026-12-19" in " ".join(c.value for c in at.sidebar.caption)
 
 
 def test_missing_photo_falls_back():
