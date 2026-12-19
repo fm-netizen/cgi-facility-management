@@ -22,4 +22,4 @@ def show(embedded=False):
         if d is None:
             st.caption("자재 데이터를 불러올 수 없습니다.")
         else:
-            wop._tab_parts(d)
+            wop._tab_parts(d, key="status_parts")

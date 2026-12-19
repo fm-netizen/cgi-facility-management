@@ -219,10 +219,11 @@ def _tab_review(data, me, role):
                 st.rerun()
 
 
-def _tab_parts(data):
+def _tab_parts(data, key="parts"):
+    """key: 같은 화면에 이 탭이 두 번 나올 때(팀장 ▸ 관리·현황) 입력칸 ID가 겹치지 않게 구분하는 이름."""
     d = data["directory"]
-    q = st.text_input("🔍 품목 검색", placeholder="품명·코드·설비 (예: 필터, RTU, MAT-FLT)")
-    kinds = st.multiselect("구분", ["자재", "부품", "공구", "약품"])
+    q = st.text_input("🔍 품목 검색", placeholder="품명·코드·설비 (예: 필터, RTU, MAT-FLT)", key=f"{key}_q")
+    kinds = st.multiselect("구분", ["자재", "부품", "공구", "약품"], key=f"{key}_k")
     view = d.copy()
     if q:
         hay = (view["품목코드"] + " " + view["품명"] + " " + view["카테고리"] + " "
