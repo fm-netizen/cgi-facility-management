@@ -30,6 +30,8 @@ def _sheet(ss):
         return sh
     head = sh.row_values(1)
     if COLS[-1] not in head:
+        if getattr(sh, "col_count", len(COLS)) < len(COLS):      # 예전 탭은 9열 → 표 크기부터 늘려야 J열에 쓸 수 있음
+            sh.add_cols(len(COLS) - sh.col_count)
         ws._write(sh, [(f"{chr(65 + max(len(head), len(COLS) - 1))}1", [[COLS[-1]]])])
     return sh
 

@@ -6,6 +6,7 @@
 - 끝내 실패하면 SheetsBusy(사용자 안내용 문구)를 던진다. 상태 코드·사유는 로그(logger 'cgi.sheets')에만 남긴다
   (Manage app 로그에서 확인). 키·토큰·시트 내용은 기록하지 않는다.
 """
+import copy
 import logging
 import threading
 import time
@@ -87,14 +88,18 @@ class _WS:
 
         def run(*a, **k):
             op = f"{self._title}.{name}"
+            a0, k0 = copy.deepcopy(a), copy.deepcopy(k)      # gspread 가 넘긴 범위 dict 를 직접 고치므로 시도마다 새 사본 사용
+
+            def once(fn):
+                return lambda: fn(*copy.deepcopy(a0), **copy.deepcopy(k0))
             try:
-                return call(attr, *a, op=op, write=write, **k)
+                return call(once(attr), op=op, write=write)
             except Exception as e:
                 if api_status(e) not in (400, 404):
                     raise
                 self._owner._drop(self._title)
                 fresh = self._owner._raw.worksheet(self._title)
-                return call(getattr(fresh, name), *a, op=op + "(재시도)", write=write, **k)
+                return call(once(getattr(fresh, name)), op=op + "(재시도)", write=write)
         return run
 
 
