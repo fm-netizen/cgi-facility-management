@@ -10,6 +10,9 @@ from pages_content.field_input import _check_pin
 from user_ctx import is_manager, login_role, login_user
 
 
+ITEM_LABEL = "품명(규격/모델 등 최대한 상세하게 입력)"
+ITEM_HINT = '예: Air filter 16"x20"x1" MERV 8 (모델명·규격·크기·색상·수량 단위까지)'
+
 def show():
     st.subheader("🛒 구매")
     if not _check_pin():
@@ -48,7 +51,7 @@ def _request_view(me, lead):
                "진행 단계는 📊 구매 현황에서 볼 수 있습니다.")
     n = st.session_state.get("pr_n", 0)
     with st.form(f"pr_form_{n}"):
-        item = st.text_input("품명 *", placeholder="예: 에어필터 20x25x1")
+        item = st.text_input(ITEM_LABEL, placeholder=ITEM_HINT)
         c1, c2 = st.columns(2)
         qty = c1.text_input("수량 *", placeholder="예: 4개")
         need = c2.date_input("필요일", value=None, format="MM/DD/YYYY")
@@ -74,7 +77,7 @@ def _request_view(me, lead):
         st.caption("원칙은 계획 구매입니다. 지금 당장 사야 했을 때만 쓰세요. 영수증·금액·구입처는 나중에 입력해도 저장됩니다.")
         m = st.session_state.get("pp_n", 0)
         with st.form(f"pp_form_{m}"):
-            pitem = st.text_input("품명 *", key=f"pp_i_{m}")
+            pitem = st.text_input(ITEM_LABEL, placeholder=ITEM_HINT, key=f"pp_i_{m}")
             d1, d2 = st.columns(2)
             pqty = d1.text_input("수량 *", key=f"pp_q_{m}")
             pamt = d2.text_input("금액 (선택)", key=f"pp_a_{m}", placeholder="예: 35.20")

@@ -44,11 +44,11 @@ pages = {
     "🗓 오늘":      "today",
     "➕ 등록":      "register",
     "🛒 구매 요청": "purchase",
-    "💡 제안사항":  "suggest",
+    "💡 문의.건의": "suggest",
     "❓ 사용법":    "help",
 }
 MANAGER_PAGES = {"🔒 팀장": "lead"}          # 팀장 로그인 시에만, 메뉴 맨 뒤
-SHORT = {"today": "🗓 오늘", "register": "➕ 등록", "purchase": "🛒 구매", "suggest": "💡 제안",
+SHORT = {"today": "🗓 오늘", "register": "➕ 등록", "purchase": "🛒 구매", "suggest": "💡 문의",
          "help": "❓ 사용법", "lead": "🔒 팀장"}   # 휴대폰 아래 메뉴 바 이름
 # 예전 화면 이름 → 새 화면 (버튼·링크 호환)
 ALIASES = {"report": "register", "field_input": "register", "memo": "suggest",
@@ -153,7 +153,7 @@ st.sidebar.markdown(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.9.12 · 2026-12-19")
+st.sidebar.caption("CGI Holistic Fitness & Spa\n111 Homans Ave, Closter, NJ\nv1.9.13 · 2026-12-20")
 
 # ── Page Router ──────────────────────────────────────────────
 # 새로고침·재접속: 주소에 작업 티켓이 남아 있으면 작업 화면으로 복귀

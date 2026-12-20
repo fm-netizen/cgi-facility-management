@@ -11,8 +11,9 @@ import voice
 
 TZ = ZoneInfo("America/New_York")
 COLS = ["등록일시", "제목", "태그", "내용", "상태", "작성자"]
-TAGS = ["일반", "제안", "긴급", "HVAC", "수영장", "Gym", "전기", "배관", "Vendor", "CEO 보고", "공사"]
-TAG_ICON = {"제안": "💡", "긴급": "🔴", "CEO 보고": "🟣", "HVAC": "🔵", "수영장": "🌊", "Gym": "💪", "공사": "🏗"}
+SUGGEST_TAGS = ("문의.건의", "제안")      # 옛 태그 "제안"도 같은 목록으로 (옛 행은 수정하지 않음)
+TAGS = ["일반", "문의.건의", "긴급", "HVAC", "수영장", "Gym", "전기", "배관", "Vendor", "CEO 보고", "공사"]
+TAG_ICON = {"문의.건의": "💡", "제안": "💡", "긴급": "🔴", "CEO 보고": "🟣", "HVAC": "🔵", "수영장": "🌊", "Gym": "💪", "공사": "🏗"}
 
 
 def _ws():
@@ -82,7 +83,9 @@ def show(embedded=False):
     f_tag = c1.selectbox("태그 필터", ["전체"] + TAGS)
     f_done = c2.selectbox("완료 여부", ["미완료", "완료", "전체"])
     view = df
-    if f_tag != "전체":
+    if f_tag == SUGGEST_TAGS[0]:
+        view = view[view["태그"].isin(SUGGEST_TAGS)]
+    elif f_tag != "전체":
         view = view[view["태그"] == f_tag]
     if f_done != "전체":
         view = view[view["상태"] == f_done]

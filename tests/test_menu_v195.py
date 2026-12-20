@@ -26,14 +26,14 @@ def _nav(at):
 
 
 def test_member_menu_is_five_and_lead_is_last_for_manager():
-    assert _nav(_run(APP, "작업자", "Jay Choi")) == ["🗓 오늘", "➕ 등록", "🛒 구매 요청", "💡 제안사항", "❓ 사용법"]
-    assert _nav(_run(APP)) == ["🗓 오늘", "➕ 등록", "🛒 구매 요청", "💡 제안사항", "❓ 사용법", "🔒 팀장"]
+    assert _nav(_run(APP, "작업자", "Jay Choi")) == ["🗓 오늘", "➕ 등록", "🛒 구매 요청", "💡 문의.건의", "❓ 사용법"]
+    assert _nav(_run(APP)) == ["🗓 오늘", "➕ 등록", "🛒 구매 요청", "💡 문의.건의", "❓ 사용법", "🔒 팀장"]
 
 
 def test_bottom_bar_has_same_items():
     at = _run(APP)
     assert [b.label for b in at.button if b.key and b.key.startswith("bn_")] == \
-        ["🗓 오늘", "➕ 등록", "🛒 구매", "💡 제안", "❓ 사용법", "🔒 팀장"]
+        ["🗓 오늘", "➕ 등록", "🛒 구매", "💡 문의", "❓ 사용법", "🔒 팀장"]
 
 
 def test_register_kinds_member_vs_lead():
