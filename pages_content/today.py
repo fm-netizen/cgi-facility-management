@@ -10,6 +10,8 @@ from todo_store import ALREADY_MSG, add_assignee, add_note, load_todos, set_assi
 from user_ctx import current_user, is_manager, login_role, workers
 import photo_store as ps
 import wo_store as ws
+import worktime as wt
+from worktime import fmt_hm
 
 LEAD_TAG = "[팀장 요청]"
 FLAG_OPEN = "⚠ 미완료 — 완료 보고 필요"            # 시간만 입력하고 작업지시서를 닫지 않은 건 (표시만)
@@ -603,7 +605,7 @@ def _my_record(df, me, t):
                                          + (wo.at[n, "작업내용"] if n in wo.index else n)),
                 "시작": log["시작"].map(ws.t12),
                 "종료": log["종료"].map(lambda x: ws.t12(x) if pd.notna(x) else "진행 중"),
-                "시간(h)": pd.to_numeric(log["시간(h)"], errors="coerce").fillna(0).round(2).astype(float),
+                "시간(h)": pd.to_numeric(log["시간(h)"], errors="coerce").fillna(0).astype(float),
                 "_k": log["시작"],
                 "_no": log["WO번호"].map(lambda n: str(wo.at[n, "할일#"]) if n in wo.index else ""),
                 "_id": log["로그ID"],
@@ -619,16 +621,16 @@ def _my_record(df, me, t):
         pass
     rh = sum(x["소요(분)"] for x in routines) / 60
     st.caption(f"완료 **{len(done)}건**" + (f" · 반복 **{len(routines)}건**" if routines else "")
-               + f" · 작업 시간 **{hrs + rh:.1f}h** ({span})")
+               + f" · 작업 시간 **{fmt_hm(hrs + rh)}** ({span})")
     rows = []
     for _, r in done.iterrows():
         mine = segs[segs["_no"] == str(r["번호"])] if not segs.empty else segs
         h = float(mine["시간(h)"].sum()) if not mine.empty else 0.0
         if len(mine) == 1:
             m0 = mine.iloc[0]
-            tm = f"{m0['시작']}–{m0['종료']} {h:.1f}h"
+            tm = f"{m0['시작']}–{m0['종료']} {fmt_hm(h)}"
         else:
-            tm = f"{len(mine)}회 {h:.1f}h" if h else ""
+            tm = f"{len(mine)}회 {fmt_hm(h)}" if h else ""
         rows.append({"_k": pd.Timestamp(r["완료일"]) + pd.Timedelta(hours=23, minutes=59),
                      "날짜": f"{r['완료일']:%m/%d}", "구분": "✅",
                      "내용": f"#{r['번호']} {r['할 일']}", "시간": tm,
@@ -639,12 +641,12 @@ def _my_record(df, me, t):
     if not segs.empty:
         for _, r in segs.iterrows():
             rows.append({"_k": r["_k"], "날짜": r["날짜"], "구분": "⏱",
-                         "내용": r["할 일"], "시간": f"{r['시작']}–{r['종료']} {r['시간(h)']:.1f}h",
+                         "내용": r["할 일"], "시간": f"{r['시작']}–{r['종료']} {fmt_hm(r['시간(h)'])}",
                          "_pick": f"L:{r['_id']}",
                          "_flag": FLAG_OPEN if r["_wo"] in flag_wo else ""})
     for x in routines:
         s0, e0 = x["시작"], x["종료"]
-        tm = f"{ws.t12(s0)}–{ws.t12(e0)} {x['소요(분)'] / 60:.1f}h" if s0 else f"{x['소요(분)'] / 60:.1f}h"
+        tm = f"{ws.t12(s0)}–{ws.t12(e0)} {fmt_hm(x['소요(분)'] / 60)}" if s0 else f"{fmt_hm(x['소요(분)'] / 60)}"
         rows.append({"_k": pd.Timestamp(e0), "날짜": f"{e0:%m/%d}", "구분": "🔁",
                      "내용": f"{x['코드']} {x['업무']}" + (f" {x['예정시각']}" if x["예정시각"] else ""),
                      "시간": tm, "_pick": f"R:{x['키']}", "_flag": ""})
@@ -753,10 +755,16 @@ def _hours(g):
     return float(h) if pd.notna(h) else 0.0
 
 
+def _seg_hours(g):
+    """시작·종료로 직접 계산 (진행 중은 지금까지) — 완료 보고·검수의 합계와 같은 방식."""
+    end = g["종료"] if pd.notna(g["종료"]) else ws.now()
+    return wt.minutes(g["시작"], end) / 60
+
+
 def _history(segs, me, lead):
     """해당 할 일의 전체 구간 (기간 선택과 무관, 모든 작업자)."""
-    total = sum(_hours(g) for _, g in segs.iterrows())
-    st.markdown(f"**📋 작업 이력** — {len(segs)}구간 · 합계 {total:.2f}h")
+    total = sum(_seg_hours(g) for _, g in segs.iterrows())
+    st.markdown(f"**📋 작업 이력** — {len(segs)}구간 · 합계 {fmt_hm(total)}")
     if segs.empty:
         st.caption("기록 없음")
         return
@@ -764,12 +772,14 @@ def _history(segs, me, lead):
         for _, g in segs.iterrows():
             lock = "" if lead or g["기록자"] == me else " 🔒"
             note = f"  \n{_esc(g['비고'])}" if g["비고"] else ""
-            st.markdown(f"**{_span(g)}** · {_hours(g):.2f}h · {_esc(g['기록자'])}{lock}{note}")
+            st.markdown(f"**{_span(g)}** · {fmt_hm(_seg_hours(g))} · {_esc(g['기록자'])}{lock}{note}")
 
 
 def _seg_picker(segs, pick, me, lead, t):
     own = segs if lead else segs[segs["기록자"] == me]
     own = own[own["시작"].notna()]
+    if not lead:
+        own = own[own["종료 방식"] != "취소"]        # 팀장이 취소한 기록은 본인이 되살리지 않는다
     if own.empty:
         return
     rows = {g["로그ID"]: g for _, g in own.iterrows()}
@@ -781,7 +791,7 @@ def _seg_picker(segs, pick, me, lead, t):
         if not i:
             return "— 선택 —"
         g = rows[i]
-        return f"{_span(g)} ({_hours(g):.1f}h)" + (f" · {g['기록자']}" if lead else "")
+        return f"{_span(g)} ({fmt_hm(_seg_hours(g))})" + (f" · {g['기록자']}" if lead else "")
 
     sel = st.selectbox("✏️ 작업 로그 수정 (시간·내용·작업자)", ids, index=index, format_func=label,
                        key=f"rseg_{pick}")

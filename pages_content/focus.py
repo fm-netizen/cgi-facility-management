@@ -10,6 +10,7 @@ from todo_store import load_todos
 from user_ctx import current_user, is_manager, login_role, login_user
 import photo_store as ps
 import wo_store as ws
+from worktime import fmt_hm
 
 
 def open_focus(wo_no, who):
@@ -84,8 +85,8 @@ def _times(log, wo_no, me):
             today_h += max(0.0, ((r["종료"] or now) - max(r["시작"], day0)).total_seconds() / 3600)
     seg = ws.open_segment(log, me, wo_no)
     c = st.columns(2)
-    c[0].metric("오늘", f"{today_h:.2f}h")
-    c[1].metric("누적", f"{ws.worked_hours(log, wo_no):.2f}h")
+    c[0].metric("오늘", fmt_hm(today_h))
+    c[1].metric("누적", fmt_hm(ws.worked_hours(log, wo_no)))
     if seg is not None:
         st.success(f"▶ 진행 중 · {seg['시작']:%m/%d %H:%M} 시작")
 

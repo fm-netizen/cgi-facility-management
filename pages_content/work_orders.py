@@ -6,6 +6,8 @@ import streamlit as st
 from pages_content.field_input import _check_pin
 import photo_store as ps
 import wo_store as ws
+import worktime as wt
+from worktime import fmt_hm, sheet_hm
 
 
 def _say(ok, msg):
@@ -30,7 +32,7 @@ def _banner(data, me):
         st.info(f"👷 {me} — 현재 진행 중인 작업 없음")
         return
     h = (ws.now() - seg["시작"]).total_seconds() / 3600
-    text = f"▶ 진행 중: **{seg['WO번호']}** · {seg['시작']:%H:%M} 시작 · 경과 {h:.1f}h"
+    text = f"▶ 진행 중: **{seg['WO번호']}** · {seg['시작']:%H:%M} 시작 · 경과 {fmt_hm(h)}"
     if h > ws.LONG_RUN_HOURS:
         st.warning(text + f"  \n⚠ {ws.LONG_RUN_HOURS}시간 넘게 기록 중입니다. 쉬는 시간이나 다른 일로 "
                           "멈췄다면 아래 해당 작업에서 **일시정지 → 실제 시각 보정**을 하세요.")
@@ -46,7 +48,7 @@ def _wo_card(row, data, me, is_lead):
     with st.expander(head, expanded=mine is not None):
         st.caption(f"{row['작업유형']} · {row['구역']} {row['설비·위치']} · 우선순위 {row['우선순위']} · "
                    f"책임자 {row['책임자'] or '-'} · 예정 {row['예정일'] or '-'} · "
-                   f"할 일 #{row['할일#'] or '-'} · 누적 {hours:.2f}h")
+                   f"할 일 #{row['할일#'] or '-'} · 누적 {fmt_hm(hours)}")
         if row["플래그·비고"]:
             st.caption(f"📝 {row['플래그·비고']}")
 
@@ -69,6 +71,20 @@ def _wo_card(row, data, me, is_lead):
             _complete_form(row, data, me, hours)
 
 
+def _recorded(row, data):
+    """작업 로그에서 직접 합산한 기록 작업자·합계. 반환: ({이름: 분}, 표시 문장, 안내 문장 또는 '')."""
+    names = wt.name_map(data["workers"])
+    log = data["log"][data["log"]["WO번호"] == row["WO번호"]]
+    who, total, running = wt.recorded(wt.log_rows(log, data["wo"], names, ws.now()))
+    each = ", ".join(f"{n} {fmt_hm(m / 60)}" for n, m in who.items()) or "-"
+    line = f"기록된 작업자: {each} / 합계 {fmt_hm(total / 60)}" + (" (진행 중 포함)" if running else "")
+    crew = [wt.canon(x, names) for x in ws.split_names(row["작업자"])]
+    missing = [n for n in dict.fromkeys(crew) if n not in who]
+    notice = (f"시간 기록이 없는 사람이 있을 수 있음: {', '.join(missing)}. "
+              "각자 기록하거나 팀장에게 알려 주세요.") if missing else ""
+    return who, line, notice
+
+
 def _complete_form(row, data, me, hours):
     wo_no = row["WO번호"]
     names = data["workers"]["이름"].tolist()
@@ -76,10 +92,15 @@ def _complete_form(row, data, me, hours):
     opts = [""] + [f"{r['품목코드']} | {r['품명']}" for _, r in d.iterrows()]
     with st.form(f"done_{wo_no}"):
         st.markdown("**■ 완료 보고**")
+        logged, line, notice = _recorded(row, data)
+        st.markdown(line)
+        if notice:
+            st.info(notice)
         at = _time_override(f"c_{wo_no}", "실제 종료 시각이 지금과 다름")
-        crew = st.multiselect("작업자 (실제 작업한 사람 모두)", names,
-                              default=[me] if me in names else None, key=f"crew_{wo_no}")
-        st.caption(f"기록된 작업시간 {hours:.2f}h — 기록에 휴식·대기 시간이 섞였다면 차감하세요.")
+        default = [n for n in dict.fromkeys([*logged, me]) if n in names]
+        crew = st.multiselect("작업자 (선택 — 각자 기록한 시간이 합계에 들어갑니다)", names,
+                              default=default or None, key=f"crew_{wo_no}")
+        st.caption("기록에 휴식·대기 시간이 섞였다면 차감하세요.")
         c1, c2 = st.columns(2)
         deduct = c1.selectbox("휴식·대기 차감(분)", [0, 15, 30, 45, 60, 90, 120], key=f"dd_{wo_no}")
         outside = c2.number_input("외주비 (US$)", min_value=0.0, step=10.0, key=f"oc_{wo_no}")
@@ -198,11 +219,14 @@ def _tab_review(data, me, role):
         st.info("검수 대기 작업이 없습니다.")
         return
     for _, r in done.iterrows():
-        hours = ws.worked_hours(data["log"], r["WO번호"])
+        _, line, notice = _recorded(r, data)
         with st.expander(f"{r['WO번호']} · {r['작업내용']}"):
-            st.markdown(f"- 작업자: **{r['작업자'] or '-'}** · 기록 {hours:.2f}h · 차감 {r['차감(분)'] or 0}분\n"
-                        f"- 순작업 {r['순작업(h)']}h · 인시 {r['인시(Man-h)']} · 자재비 ${r['자재비(US$)'] or 0} · "
+            st.markdown(f"- 작업자: **{r['작업자'] or '-'}** · 차감 {r['차감(분)'] or 0}분\n- {line}\n"
+                        f"- 소요시간 {r['소요시간(D,h:m)'] or '-'} · 인시 {sheet_hm(r['인시(Man-h)'])} · "
+                        f"대기 {r['대기시간(D,h:m)'] or '-'} · 자재비 ${r['자재비(US$)'] or 0} · "
                         f"외주비 ${r['외주비(US$)'] or 0}\n- 코멘트: {r['결과 코멘트']}")
+            if notice:
+                st.info(notice)
             for st_, when, url in ps.parse(r["사진 링크"]):
                 st.markdown(f"- [작업 {st_} · {when}]({url})")
             if r["플래그·비고"]:

@@ -282,9 +282,9 @@ if 'seed' not in st.session_state:
 def test_my_record_includes_completed_routines_once():
     at = _run(TODOS, post=SEED)
     cap = next(c.value for c in at.caption if "작업 시간" in c.value)
-    assert "반복 **2건**" in cap and "0.5h" in cap and "(오늘)" in cap
+    assert "반복 **2건**" in cap and "0:30" in cap and "(오늘)" in cap
     rt = [b.label for b in at.button if b.key and b.key.startswith("rec_b_") and "🔁" in b.label]
-    assert len(rt) == 2 and any("R06" in x and "0.3h" in x for x in rt)
+    assert len(rt) == 2 and any("R06" in x and "0:18" in x for x in rt)
 
 
 def test_my_record_week_span_adds_older_routine_without_double_count():
@@ -293,7 +293,7 @@ def test_my_record_week_span_adds_older_routine_without_double_count():
     at.run()
     assert not at.exception
     cap = next(c.value for c in at.caption if "작업 시간" in c.value)
-    assert "반복 **3건**" in cap and "1.2h" in cap and "(7일)" in cap     # 0.5h + 40분(0.67h) = 1.17h → 1.2
+    assert "반복 **3건**" in cap and "1:10" in cap and "(7일)" in cap     # 30분 + 40분 = 1:10
 
 
 def test_load_done_by_counts_each_key_once_even_with_duplicate_rows():
