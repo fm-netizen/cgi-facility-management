@@ -85,9 +85,6 @@ def _btn(at, label):
     return next(b for b in at.button if b.label == label)
 
 
-def _box(at, label):
-    return next(c for c in at.checkbox if c.label == label)
-
 
 def _log_rows(at):
     return at.session_state["_ss"].sheets[ws.SHEET_LOG].rows
@@ -112,7 +109,7 @@ def test_lead_edit_and_worker_change_update_totals():
     _pick(at, "Sung Kang", "L1")
     at.time_input(key="wte_L1_0").set_value(datetime(2026, 1, 1, 11, 30).time())
     at.selectbox(key="wtw_L1_0").set_value("Jay Choi")
-    _btn(at, "💾 수정 저장").click().run()
+    _btn(at, "💾 저장").click().run()
     assert not at.exception, at.exception
     assert any("수정 저장" in m.value for m in at.success), [m.value for m in at.error]
     r = _log_rows(at)[1]
@@ -125,10 +122,9 @@ def test_lead_edit_and_worker_change_update_totals():
 def test_cancel_keeps_row_and_removes_from_total():
     at = _app()
     _pick(at, "Sung Kang", "L1")
-    _btn(at, "🚫 취소 표시").click().run()
-    assert _log_rows(at)[1][6] == "수동"                    # 확인 체크 없이는 저장 안 함
-    _box(at, "취소가 맞음").check()
-    _btn(at, "🚫 취소 표시").click().run()
+    _btn(at, "🚫 취소 처리").click().run()
+    assert _log_rows(at)[1][6] == "수동"                    # 확인 전에는 저장 안 함
+    _btn(at, "네, 취소 처리").click().run()
     assert any("취소 표시" in m.value for m in at.success), [m.value for m in at.error]
     r = _log_rows(at)[1]
     assert len(_log_rows(at)) == 3 and r[6] == "취소" and r[3] == r[4] == "2026-12-15 09:00"
@@ -143,8 +139,8 @@ def test_screen_refuses_save_when_sheet_changed_meanwhile():
     # 화면에 그려진 뒤, 저장 직전의 시트 값만 다르게 (load_all 은 이전 값을 캐시한 상황)
     at.session_state["_ss"].sheets[ws.SHEET_LOG].batch_get = lambda ranges, **kw: [
         [["L1", "W1", "Sung Kang", "2026-12-15 09:00", "2026-12-15 10:30", "", "수동", "old"]]]
-    _box(at, "취소가 맞음").check()
-    _btn(at, "🚫 취소 표시").click().run()
+    _btn(at, "🚫 취소 처리").click().run()
+    _btn(at, "네, 취소 처리").click().run()
     assert any("바뀐" in e.value for e in at.error)
     assert _log_rows(at)[1][6] == "수동"
 

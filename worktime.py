@@ -105,6 +105,39 @@ def by_worker(rows, routines) -> dict:
     return out
 
 
+# ── 확인 필요 (① 팀장 작업자별 시간) ─────────────────────────────
+CHECK_LONG_HOURS = 8
+
+
+def needs_check(rows) -> dict:
+    """{로그ID: {"tags": [중복·겹침·8h+], "others": [상대 로그ID]}}. 취소 줄 제외, 같은 작업자끼리만 비교.
+    중복 = 작업지시서·시작·종료가 모두 같음. 겹침 = 1분 이상 겹침(끝 = 다음 시작은 제외)."""
+    out, seen = {}, {}
+
+    def flag(x, tag, other=None):
+        cell = out.setdefault(x["id"], {"tags": [], "others": []})
+        if tag not in cell["tags"]:
+            cell["tags"].append(tag)
+        if other and other["id"] not in cell["others"]:
+            cell["others"].append(other["id"])
+
+    for x in sorted((r for r in rows if not r["cancelled"]), key=lambda r: (r["start"], r["end"])):
+        if x["min"] >= CHECK_LONG_HOURS * 60:
+            flag(x, f"{CHECK_LONG_HOURS}h+")
+        earlier = seen.setdefault(x["who"], [])
+        for y in earlier:
+            if (x["wo"], x["start"], x["end"]) == (y["wo"], y["start"], y["end"]):
+                tag = "중복"
+            elif x["start"] < y["end"] and y["start"] < x["end"]:
+                tag = "겹침"
+            else:
+                continue
+            flag(x, tag, y)
+            flag(y, tag, x)
+        earlier.append(x)
+    return out
+
+
 # ── 완료 보고·검수 (② 기록된 작업자·합계) ──────────────────────────
 def recorded(rows):
     """한 작업지시서의 log_rows → ({작업자: 분}(처음 기록한 순서), 합계 분, 진행 중 포함 여부)."""

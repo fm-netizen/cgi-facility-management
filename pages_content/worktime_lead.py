@@ -17,8 +17,8 @@ PAGE_MAX = 20                # 불일치 목록 표시 한도
 
 
 def _range(t):
-    span = st.segmented_control("기간", SPANS, default=SPANS[0], key="wt_span",
-                                label_visibility="collapsed") or SPANS[0]
+    span = st.segmented_control("기간", SPANS, default=SPANS[1], key="wt_span",
+                                label_visibility="collapsed") or SPANS[1]
     if span == "오늘":
         return t, t
     if span == "이번 주":
@@ -67,39 +67,50 @@ def _span_txt(x):
     return f"{ws.t12(x['start'])}–{end}"
 
 
+def _lid(x):
+    return f"R:{x['key']}" if "key" in x else x["id"]
+
+
+def _when(x):
+    return x["start"] or x["end"]
+
+
 def _line(x):
+    who = _esc(x["who"])
     if "key" in x:                                   # 반복 업무
-        return f"{x['date']:%m/%d} 🔁 {_esc(x['code'])} {_esc(x['title'])}  ·  {_span_txt(x)} {_hm(x['min'])}"
+        return f"{x['date']:%m/%d} 🔁 {who} · {_esc(x['code'])} {_esc(x['title'])}  ·  {_span_txt(x)} {_hm(x['min'])}"
     what = f"#{x['todo']} {x['title']}" if x["todo"] else (x["title"] or x["wo"])
     tail = "취소" if x["cancelled"] else _hm(x["min"])
     note = f"  \n{_esc(x['note'])}" if x["note"] else ""
-    text = (f"{x['date']:%m/%d} {'🚫' if x['cancelled'] else '⏱'} {_esc(what)}  ·  {_span_txt(x)} "
+    text = (f"{x['date']:%m/%d} {'🚫' if x['cancelled'] else '⏱'} {who} · {_esc(what)}  ·  {_span_txt(x)} "
             f"**{tail}** · {_esc(x['how'] or '-')}{note}")
     return f":gray[{text}]" if x["cancelled"] else text
 
 
-def _person(who, totals, lines):
-    days = totals.get(who, {})
-    if days:
-        st.dataframe(pd.DataFrame(
-            [{"날짜": f"{d:%m/%d}", "작업지시서": _hm(c[0]), "반복": _hm(c[1]), "합계": _hm(c[0] + c[1])}
-             for d, c in sorted(days.items(), reverse=True)]), width="stretch", hide_index=True)
-    mine = sorted((x for x in lines if x["who"] == who),
-                  key=lambda x: x["start"] or x["end"], reverse=True)
-    if not mine:
-        st.caption("기록 없음")
-        return None
-    st.caption("⏱ 줄을 누르면 아래에서 수정·취소할 수 있습니다. 🔁 반복 업무는 팀 전체 ▸ 관리 ▸ 반복 기록 수정.")
-    by_id = {(f"R:{x['key']}" if "key" in x else x["id"]): x for x in mine}
-    _page_of([(i, _line(x)) for i, x in by_id.items()], "wt", "wt")
-    return by_id.get(st.session_state.get("wt_pick"))
+def _daily(days):
+    st.dataframe(pd.DataFrame(
+        [{"날짜": f"{d:%m/%d}", "작업지시서": _hm(c[0]), "반복": _hm(c[1]), "합계": _hm(c[0] + c[1])}
+         for d, c in sorted(days.items(), reverse=True)]), width="stretch", hide_index=True)
+
+
+def _close():
+    for key in ("wt_open", "wt_sure", "wt_long"):
+        st.session_state.pop(key, None)
 
 
 def _done(ok, msg):
     st.session_state.wt_flash = (ok, msg)
     if ok:
         st.session_state.wt_n = st.session_state.get("wt_n", 0) + 1
+    _close()
     st.rerun()
+
+
+def _saved(ok, msg):
+    """팝업 저장 결과: 성공이면 닫고 화면 위에 안내, 거부되면 팝업 안에 안내."""
+    if ok:
+        _done(ok, msg)
+    st.error(msg)
 
 
 def _period(day, s_t, e_t):
@@ -133,22 +144,27 @@ def _warns(overlap, next_day):
     return " · ⚠ " + " / ".join(w) if w else ""
 
 
-def _edit_form(x, roster, names, lines, actor):
+def _edit(x, roster, names, lines, actor):
     k = f"{x['id']}_{st.session_state.get('wt_n', 0)}"
-    with st.form(f"wt_edit_{k}"):
-        st.markdown(f"**✏️ 수정** — {x['wo']} · {_esc(x['raw'])}")
-        if x["open"]:
-            st.caption("진행 중인 기록입니다 — 저장하면 입력한 종료 시각으로 닫힙니다.")
+    seen = (x["start"], None if x["open"] else x["end"], x["raw"])
+    st.markdown(f"**{x['wo']}** {_esc(x['title'])} · {x['date']:%m/%d}")
+    if x["open"]:
+        st.caption("진행 중인 기록입니다 — 저장하면 입력한 종료 시각으로 닫힙니다.")
+    if x["cancelled"]:
+        st.caption("취소된 기록입니다 — 저장하면 다시 합계에 들어갑니다.")
+    with st.form(f"wt_edit_{k}", border=False):
         opts = list(dict.fromkeys(roster + [x["raw"]]))
-        who = st.selectbox("작업자(기록자)", opts, index=opts.index(x["who"] if x["who"] in opts else x["raw"]),
+        who = st.selectbox("작업자", opts, index=opts.index(x["who"] if x["who"] in opts else x["raw"]),
                            key=f"wtw_{k}")
-        day = st.date_input("날짜", value=x["start"].date(), max_value=ws.today(), key=f"wtd_{k}")
         c1, c2 = st.columns(2)
         s_t = c1.time_input("시작", value=x["start"].time(), step=60, format="12h", key=f"wts_{k}")
         e_t = c2.time_input("종료", value=x["end"].time(), step=60, format="12h", key=f"wte_{k}")
-        reason = st.text_input("사유 (선택)", key=f"wtr_{k}")
-        long_ok = st.checkbox("12시간 초과 맞음", key=f"wtl_{k}")
-        if st.form_submit_button("💾 수정 저장", type="primary", width="stretch"):
+        with st.expander("날짜·사유"):
+            day = st.date_input("날짜", value=x["start"].date(), max_value=ws.today(), key=f"wtd_{k}")
+            reason = st.text_input("사유 (선택)", key=f"wtr_{k}")
+        slot = st.empty()                      # 12시간 초과 확인 — 필요할 때만 표시
+        long_ok = st.session_state.get("wt_long") == k and slot.checkbox("12시간 초과 맞음", key=f"wtl_{k}")
+        if st.form_submit_button("💾 저장", type="primary", width="stretch"):
             s, e, next_day = _period(day, s_t, e_t)
             # 날짜·시각을 바꾸지 않았으면(작업자만 변경 등) 원래 값을 그대로 쓴다 — 24시간 넘는 구간 보호
             if (day, s_t, e_t) == (x["start"].date(), x["start"].time(), x["end"].time()):
@@ -156,25 +172,37 @@ def _edit_form(x, roster, names, lines, actor):
                 long_ok = True
             problem = _check(s, e, long_ok)
             if problem:
+                if not _check(s, e, True) and st.session_state.get("wt_long") != k:
+                    st.session_state.wt_long = k
+                    slot.checkbox("12시간 초과 맞음", key=f"wtl_{k}")
                 st.error(problem)
             else:
-                ok, msg = ws.lead_change(x["id"], actor, (x["start"], None if x["open"] else x["end"], x["raw"]),
-                                         reason, start=s, end=e, worker=who)
+                ok, msg = ws.lead_change(x["id"], actor, seen, reason, start=s, end=e, worker=who)
                 if ok:
                     msg += _warns(_overlap(lines, wt.canon(who, names), s, e, x["id"]), next_day)
-                _done(ok, msg)
-    if not x["cancelled"]:
-        with st.form(f"wt_cancel_{k}"):
-            st.markdown("**🚫 이 기록 취소** — 지우지 않고 '취소'로 표시해 합계에서 뺍니다.")
-            why = st.text_input("사유 (선택)", key=f"wtc_{k}")
-            sure = st.checkbox("취소가 맞음", key=f"wtk_{k}")
-            if st.form_submit_button("🚫 취소 표시", width="stretch"):
-                if not sure:
-                    st.error("'취소가 맞음'에 체크하세요.")
-                else:
-                    _done(*ws.lead_change(x["id"], actor,
-                                          (x["start"], None if x["open"] else x["end"], x["raw"]),
-                                          why, cancel=True))
+                _saved(ok, msg)
+    if x["cancelled"]:
+        return
+    if st.session_state.get("wt_sure") != k:
+        st.button("🚫 취소 처리", key=f"wtc_{k}", width="stretch",
+                  on_click=st.session_state.__setitem__, args=("wt_sure", k))
+        return
+    st.warning("정말 취소 처리할까요? 지우지 않고 '취소'로 표시해 합계에서 뺍니다.")
+    why = st.text_input("취소 사유 (선택)", key=f"wtcr_{k}")
+    if st.button("네, 취소 처리", key=f"wty_{k}", width="stretch"):
+        _saved(*ws.lead_change(x["id"], actor, seen, why, cancel=True))
+
+
+@st.dialog("⏱ 작업 기록", on_dismiss=_close)
+def _dialog(x, others, roster, names, lines, actor):
+    if "key" in x:
+        st.markdown(_line(x))
+        st.caption("🔁 반복 업무는 여기서 고치지 않습니다 — 팀 전체 ▸ 관리 ▸ 반복 기록 수정.")
+        return
+    if others:
+        st.caption("겹치는 기록:  \n" + "  \n".join(
+            f"{y['wo']} · {y['date']:%m/%d} {_span_txt(y)}" for y in others))
+    _edit(x, roster, names, lines, actor)
 
 
 def _add_form(d, roster, names, lines, actor):
@@ -259,6 +287,10 @@ def show():
     flash = st.session_state.pop("wt_flash", None)
     if flash:
         (st.success if flash[0] else st.error)(flash[1])
+    pick = st.session_state.pop("wt_pick", None)      # 누른 줄 → 팝업 (닫을 때까지 wt_open 유지)
+    if pick:
+        _close()
+        st.session_state.wt_open = pick
     d = ws.load_all()
     if d is None:
         st.caption("작업 기록을 불러올 수 없습니다.")
@@ -284,15 +316,40 @@ def show():
         st.caption("⚠ (미등록) 이름은 👷 작업자 비고에 '별칭: 이름'을 넣으면 합쳐집니다.")
 
     actor = login_user()
-    if who == ALL:
-        if totals:
+    mine = [x for x in lines if who in (ALL, x["who"])]
+
+    check = wt.needs_check(every)
+    inside = {x["id"] for x in rows}
+    flagged = sorted((x for x in every if x["id"] in check and who in (ALL, x["who"])
+                      and (x["id"] in inside or inside & set(check[x["id"]]["others"]))),
+                     key=_when, reverse=True)
+    if flagged:
+        st.markdown(f"**⚠ 확인 필요 {len(flagged)}건**")
+        _page_of([(x["id"], f"**[{'·'.join(check[x['id']]['tags'])}]** {_line(x)}") for x in flagged],
+                 "wtchk", "wt")
+
+    if mine:
+        st.caption("⏱ 줄을 누르면 수정·취소 창이 열립니다.")
+        _page_of([(_lid(x), _line(x)) for x in sorted(mine, key=_when, reverse=True)], "wt", "wt")
+    else:
+        st.caption("기록 없음")
+
+    opened = st.session_state.get("wt_open")
+    if opened:
+        by_id = {_lid(x): x for x in every + routines}
+        if opened in by_id:
+            others = [by_id[i] for i in check.get(opened, {}).get("others", [])]
+            _dialog(by_id[opened], others, roster, names, every, actor)
+        else:
+            _close()
+
+    with st.expander("📊 요약"):
+        if who == ALL and totals:
             _summary(totals)
+        elif totals.get(who):
+            _daily(totals[who])
         else:
             st.caption("기록 없음")
-    else:
-        pick = _person(who, totals, lines)
-        if pick and "key" not in pick:
-            _edit_form(pick, roster, names, every, actor)
     _add_form(d, roster, names, every, actor)
     box = st.expander("🔎 입력 품질(팀장용)", key="wt_quality", on_change="rerun")
     if box.open:
