@@ -617,3 +617,21 @@ def load_done_by(who, since):
         r["회차"] = int(_num(r["회차"]) or 1)
         out.append(r)
     return out
+
+
+def load_done_between(since, until):
+    """기간에 끝낸 반복 업무 전부(작업자 무관) — 팀장 '작업자별 시간'용. 최근 기록 캐시 재사용.
+    날짜는 시작 날짜(시작이 비면 종료 날짜), 같은 키는 한 번만. since는 WINDOW_DAYS 안이어야 한다."""
+    out, seen = [], set()
+    for src in _recent():
+        if not src["키"] or src["키"] in seen or not src["종료"]:
+            continue
+        seen.add(src["키"])
+        r = dict(src)
+        r["시작"], r["종료"] = ws.to_dt(r["시작"]), ws.to_dt(r["종료"])
+        day = r["시작"] or r["종료"]
+        if day is None or not since <= day.date() <= until:
+            continue
+        r["date"], r["소요(분)"] = day.date(), _num(r["소요(분)"])
+        out.append(r)
+    return out

@@ -20,8 +20,8 @@ SHEET_QA = "❓ Q&A"
 
 WO_COLS = ["WO번호", "할일#", "발행일", "작업유형", "구역", "설비·위치", "작업내용",
            "우선순위", "배정구분", "책임자", "예정일", "상태", "최초 시작", "최종 종료",
-           "순작업(h)", "차감(분)", "작업자", "인원", "인시(Man-h)", "자재비(US$)",
-           "외주비(US$)", "총비용(US$)", "결과 코멘트", "사진 링크", "검수", "플래그·비고"]
+           "소요시간(D,h:m)", "차감(분)", "작업자", "인원", "인시(Man-h)", "자재비(US$)",
+           "외주비(US$)", "총비용(US$)", "결과 코멘트", "사진 링크", "검수", "플래그·비고", "대기시간(D,h:m)"]
 LOG_COLS = ["로그ID", "WO번호", "기록자", "시작", "종료", "시간(h)", "종료 방식", "비고"]
 DIR_COLS = ["품목코드", "구분", "카테고리", "품명", "규격·모델", "제조사", "단위", "단가(US$)",
             "입고 누계", "사용 누계", "현재고", "안전재고", "재고 상태", "보관위치코드",
@@ -161,7 +161,7 @@ def _load_all_cached():
             return None
         names = [SHEET_WO, SHEET_LOG, SHEET_DIR, SHEET_LOC, SHEET_MAT]
         res = ss.values_batch_get(
-            [f"'{n}'!A1:Z" for n in names],
+            [f"'{n}'!A1:{'AA' if n == SHEET_WO else 'Z'}" for n in names],   # WO는 AA(대기시간)까지
             params={"valueRenderOption": "UNFORMATTED_VALUE",
                     "dateTimeRenderOption": "SERIAL_NUMBER"})
         vr = [x.get("values", []) for x in res.get("valueRanges", [])]
@@ -171,7 +171,8 @@ def _load_all_cached():
 
     wo = _frame(vr[0], WO_COLS)
     for c in ["WO번호", "할일#", "작업내용", "책임자", "상태", "작업자", "플래그·비고",
-              "결과 코멘트", "검수", "설비·위치", "구역", "작업유형", "우선순위", "배정구분"]:
+              "결과 코멘트", "검수", "설비·위치", "구역", "작업유형", "우선순위", "배정구분",
+              "소요시간(D,h:m)", "대기시간(D,h:m)"]:
         wo[c] = wo[c].map(_txt)
     for c in ["최초 시작", "최종 종료"]:
         wo[c] = wo[c].map(to_dt)
@@ -578,6 +579,8 @@ def add_segment(wo_no, worker, day, start, end, note=""):
             return False, "지금 이후의 시각은 입력할 수 없습니다. 날짜·시각을 확인하세요."
         t = now()
         for _, r in d["log"][d["log"]["기록자"] == worker].iterrows():
+            if r["종료 방식"] == "취소":
+                continue
             if r["시작"] and r["시작"] < e and s < (r["종료"] or t):
                 warns.append(f"{r['WO번호']} {r['시작']:%m/%d %H:%M} 기록과 겹침")
                 break
@@ -664,6 +667,8 @@ def edit_segment(log_id, start, end, note=None, worker=None, actor=None, lead=Tr
         before = _txt(cur[2])
         if not lead and before != actor:
             return False, "본인 기록만 수정할 수 있습니다."
+        if not lead and _txt(cur[6]) == "취소":
+            return False, "팀장이 취소한 기록은 수정할 수 없습니다."
         ups = [(f"D{row}:E{row}", [[fmt_dt(start), fmt_dt(end)]]), (f"G{row}", [["수정"]])]
         msg = f"⏱ {start:%m/%d} {t12(start)}–{t12(end)} 수정 저장"
         if worker and worker != before:
@@ -675,6 +680,72 @@ def edit_segment(log_id, start, end, note=None, worker=None, actor=None, lead=Tr
         if note is not None:
             ups.append((f"H{row}", [[note]]))
         _write(ws_log, ups)
+        clear_cache()
+        return True, msg
+    except Exception as ex:
+        return False, f"수정 실패: {ex}"
+
+
+def _minute(dt):
+    """분 단위 반올림 — 시트 시리얼 숫자의 미세한 오차를 없앤다."""
+    return None if dt is None or pd.isna(dt) else (dt + timedelta(seconds=30)).replace(second=0, microsecond=0)
+
+
+def lead_change(log_id, actor, expect, reason="", start=None, end=None, worker=None, cancel=False):
+    """팀장용 작업 로그 1줄 수정·취소. 행은 지우지 않고 C·D·E·G·H 열만 쓴다.
+    expect=(시작, 종료 또는 None, 기록자): 화면에서 본 값. 시트의 현재 값과 다르면 저장하지 않는다.
+    cancel: 종료 방식 '취소' + 종료=시작(0분), 원래 구간은 비고에 남긴다."""
+    try:
+        d = load_all()
+        ss = _ss()
+        if d is None or ss is None:
+            return False, "Sheets 미연결"
+        ws_log = ss.worksheet(SHEET_LOG)
+        ids = ws_log.col_values(1)
+        if log_id not in ids:
+            clear_cache()
+            return False, "기록 위치가 바뀌었습니다. 새로고침 후 다시 시도하세요."
+        row = ids.index(log_id) + 1
+        got = ws_log.batch_get([f"A{row}:H{row}"], value_render_option="UNFORMATTED_VALUE",
+                               date_time_render_option="SERIAL_NUMBER")
+        cur = (list(got[0][0]) + [""] * len(LOG_COLS))[:len(LOG_COLS)]
+        s0, e0, before = _minute(to_dt(cur[3])), _minute(to_dt(cur[4])), _txt(cur[2])
+        if (s0, e0, before) != (_minute(expect[0]), _minute(expect[1]), _txt(expect[2])):
+            clear_cache()
+            return False, "다른 곳에서 바뀐 기록입니다. 화면을 새로 확인한 뒤 다시 저장하세요."
+        tag = f"수정: {actor} {now().month}/{now().day}"
+        ups = []
+        if cancel:
+            if _txt(cur[6]) == "취소":
+                return False, "이미 취소된 기록입니다."
+            span = f"{s0:%m/%d} {t12(s0)}–{t12(e0) if e0 else '진행 중'}"
+            tag += f" 취소 (원래 {span})"
+            ups = [(f"E{row}", [[fmt_dt(s0)]]), (f"G{row}", [["취소"]])]
+            msg = f"🗑 {before} {span} 취소 표시 (합계에서 제외)"
+        else:
+            if end == start:
+                return False, "시작과 종료 시각이 같습니다."
+            if not start < end <= now():
+                return False, "지금 이후의 시각은 저장할 수 없습니다."
+            ups = [(f"D{row}:E{row}", [[fmt_dt(start), fmt_dt(end)]]), (f"G{row}", [["수정"]])]
+            msg = f"⏱ {start:%m/%d} {t12(start)}–{t12(end)} 수정 저장"
+            if worker and worker != before:
+                ups.append((f"C{row}", [[worker]]))
+                tag += f" (작업자 {before}→{worker})"
+                msg += f" · 작업자 {before}→{worker}"
+        if reason.strip():
+            tag += f" · {reason.strip()}"
+        note = _txt(cur[7])
+        ups.append((f"H{row}", [[f"{note} / {tag}" if note else tag]]))
+        _write(ws_log, ups)
+
+        if e0 is None:                      # 진행 중 구간을 닫았고 다른 열린 구간이 없으면 일시정지로
+            wo_no = _txt(cur[1])
+            others = d["log"][(d["log"]["WO번호"] == wo_no) & d["log"]["종료"].isna()
+                              & (d["log"]["로그ID"] != log_id)]
+            w = _wo_row(d, wo_no)
+            if others.empty and w is not None and w["상태"] == "진행 중":
+                _write(ss.worksheet(SHEET_WO), [(f"L{w['_row']}", [["일시정지"]])])
         clear_cache()
         return True, msg
     except Exception as ex:
