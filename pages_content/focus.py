@@ -6,11 +6,11 @@ import streamlit as st
 
 from pages_content.field_input import _check_pin
 from pages_content import work_orders as wop
-from todo_store import load_todos
+from todo_store import is_cancelled, load_todos
 from user_ctx import current_user, is_manager, login_role, login_user
 import photo_store as ps
 import wo_store as ws
-from worktime import fmt_hm
+from worktime import fmt_hm, log_rows, name_map
 
 
 def open_focus(wo_no, who):
@@ -143,6 +143,38 @@ def _toggle(mode):
     st.session_state.focus_mode = None if cur == mode else mode
 
 
+def _log_line(x):
+    from pages_content.today import _esc
+    tail = "취소" if x["cancelled"] else fmt_hm(x["min"] / 60)
+    end = "진행 중" if x["open"] else ws.t12(x["end"])
+    note = f"  \n{_esc(x['note'])}" if x["note"] else ""
+    text = (f"{x['date']:%m/%d} {'🚫' if x['cancelled'] else '⏱'} {_esc(x['who'])} · {ws.t12(x['start'])}–{end} "
+            f"**{tail}** · {_esc(x['how'] or '-')}{note}")
+    return f":gray[{text}]" if x["cancelled"] else text
+
+
+def _lead_log(data, wo_no):
+    """팀장 전용 작업 로그 — 줄을 누르면 '작업자별 시간'과 같은 수정·삭제 팝업. 이미 읽은 data만 사용."""
+    from pages_content import worktime_lead as wl
+    from pages_content.today import _page_of, is_test
+    pick = st.session_state.pop("wt_pick", None)      # 누른 줄 → 팝업 (닫을 때까지 wt_open 유지)
+    if pick:
+        wl._close()
+        st.session_state.wt_open = pick
+    names = name_map(data["workers"])
+    every = log_rows(data["log"], data["wo"], names, ws.now())
+    mine = {x["id"]: x for x in every if x["wo"] == wo_no}
+    st.caption("줄을 누르면 수정·삭제할 수 있습니다.")
+    _page_of([(i, _log_line(x)) for i, x in sorted(mine.items(), key=lambda kv: kv[1]["start"], reverse=True)],
+             f"fclog_{wo_no}", "wt")
+    opened = st.session_state.get("wt_open")
+    if opened in mine:
+        wl._dialog(mine[opened], [], data["workers"]["이름"].tolist(), names,
+                   [x for x in every if not is_test(x["title"])], login_user())
+    elif opened:
+        wl._close()
+
+
 def show():
     if not _check_pin():
         return
@@ -165,7 +197,7 @@ def show():
     row = hit.iloc[0]
     st.session_state.focus = {"wo": wo_no, "who": me}
 
-    for key in ("today_flash", "wo_flash"):
+    for key in ("today_flash", "wo_flash", "wt_flash"):
         f = st.session_state.pop(key, None)
         if f:
             (st.success if f[0] else st.error)(f[1])
@@ -206,6 +238,8 @@ def show():
     log = data["log"][data["log"]["WO번호"] == wo_no].sort_values("시작", ascending=False)
     if log.empty:
         st.caption("기록 없음")
+    elif is_manager(login_role()):
+        _lead_log(data, wo_no)
     else:
         st.dataframe(pd.DataFrame({
             "날짜": log["시작"].map(lambda x: f"{x:%m/%d}" if pd.notna(x) else ""),
@@ -220,6 +254,9 @@ def show():
         todos = load_todos()
         t = todos[todos["번호"].astype(str) == todo_no] if todos is not None else None
         if t is not None and not t.empty:
+            from pages_content.today import _assign_box, _cancel_box, _struck
+            if is_cancelled(t.iloc[0]["상태"]):
+                st.markdown(_struck(todo_no, t.iloc[0]["할 일"]))
             with st.expander("👷 담당자 변경 (팀장)"):
-                from pages_content.today import _assign_box
                 _assign_box(t.iloc[0], login_user())
+            _cancel_box(t.iloc[0], login_user(), "fc")

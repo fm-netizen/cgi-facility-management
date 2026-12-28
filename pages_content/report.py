@@ -11,6 +11,7 @@ import wo_store as ws
 from pages_content.field_input import _check_pin
 from pages_content.place_other import OTHER, where_text
 from todo_store import add_todo, load_todos, today, due_by_urgency, GROUPS, URGENCY
+from todo_store import without_cancelled
 from user_ctx import current_user
 
 VKEY = "rep_voice"
@@ -98,6 +99,7 @@ def show(embedded=False):
     if df is not None:
         dup = df[(df["할 일"].str.strip() == what.strip()[:80]) & (df["출처"] == "긴급 접수")
                  & (df["등록일"] == today()) & (df["상태"] != "완료")]
+        dup = without_cancelled(dup)
         if not dup.empty:
             st.warning(f"오늘 같은 내용이 이미 #{dup.iloc[0]['번호']}로 접수되어 있습니다. 중복 저장하지 않았습니다.")
             return

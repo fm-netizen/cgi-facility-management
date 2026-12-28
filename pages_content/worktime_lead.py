@@ -187,7 +187,7 @@ def _edit(x, roster, names, lines, actor):
         st.button("🚫 취소 처리", key=f"wtc_{k}", width="stretch",
                   on_click=st.session_state.__setitem__, args=("wt_sure", k))
         return
-    st.warning("정말 취소 처리할까요? 지우지 않고 '취소'로 표시해 합계에서 뺍니다.")
+    st.warning("정말 삭제(취소 표시)할까요? 지우지 않고 '취소'로 표시해 합계에서 뺍니다.")
     why = st.text_input("취소 사유 (선택)", key=f"wtcr_{k}")
     if st.button("네, 취소 처리", key=f"wty_{k}", width="stretch"):
         _saved(*ws.lead_change(x["id"], actor, seen, why, cancel=True))

@@ -3,7 +3,8 @@ import hmac
 import streamlit as st
 
 from todo_store import (load_todos, add_todo, update_status, today,
-                        GROUPS, CATEGORIES, PRIORITIES, STATUSES, OPEN_STATUSES)
+                        GROUPS, CATEGORIES, PRIORITIES, STATUSES, OPEN_STATUSES,
+                        is_cancelled)
 
 
 def _check_pin():
@@ -38,7 +39,7 @@ def show():
             category = c2.selectbox("분류", CATEGORIES)
             c3, c4 = st.columns(2)
             priority = c3.selectbox("우선순위", PRIORITIES, index=1)
-            status = c4.selectbox("상태", STATUSES, index=0)
+            status = c4.selectbox("상태", [x for x in STATUSES if not is_cancelled(x)], index=0)
             has_due = st.checkbox("마감일 지정")
             due = st.date_input("마감일", value=today(), disabled=not has_due)
             note = st.text_area("비고 (위치·증상·연락처 등)", height=80)
@@ -62,10 +63,13 @@ def show():
             label = st.selectbox("항목 선택", list(options.keys()))
             new_status = st.radio("변경할 상태", STATUSES, index=3, horizontal=True)
             note = st.text_input("진행 메모 (비고에 추가)", placeholder="예: 부품 주문 완료")
+            sure = st.checkbox("'취소'로 바꾸는 것이 맞습니다 (취소를 고른 경우만)")
             if st.form_submit_button("저장", type="primary", width="stretch"):
                 r = options[label]
                 if not author:
                     st.error("입력자 이름을 입력하세요.")
+                elif is_cancelled(new_status) and not sure:
+                    st.error("취소하려면 확인 칸에 체크하고 다시 저장하세요.")
                 else:
                     ok, msg = update_status(int(r["_row"]), new_status, note, author, r["비고"], number=r["번호"])
                     (st.success if ok else st.error)(f"#{r['번호']} {msg}" if ok else msg)

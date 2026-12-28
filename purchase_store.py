@@ -12,7 +12,12 @@ SHEET = "🛒 구매 요청"
 COLS = ["요청번호", "요청일시", "요청자", "품명", "수량", "용도", "필요일", "상태", "이메일", "할 일#"]
 # 2단계(v1.9.12)에서 맨 오른쪽에 추가하는 열 — 기존 열 순서는 바꾸지 않는다. 읽고 쓸 때는 항상 머리글 이름을 쓴다.
 NEW_COLS = ["구분", "금액", "업체", "주문번호", "예상 입고일", "입고자", "보관 위치", "영수증", "사유", "사용 할 일#",
-            "이력", "검토일시", "접수일시", "발주일시", "입고일시", "검수일시", "반출일시", "보고일시", "확인일시"]
+            "이력", "검토일시", "접수일시", "발주일시", "입고일시", "검수일시", "반출일시", "보고일시", "확인일시",
+            # v1.9.16 — 선택 입력('나중에 입력' 대상 아님)
+            "세금", "운송비", "인보이스 번호", "인보이스 날짜"]
+# 구매 담당·팀장이 '✏️ 입력값 수정'에서 고칠 수 있는 열 (요청 내용·상태·단계 일시는 제외)
+EDIT_COLS = ["금액", "세금", "운송비", "업체", "주문번호", "인보이스 번호", "인보이스 날짜", "예상 입고일",
+             "보관 위치", "사유", "사용 할 일#"]
 ALL_COLS = COLS + NEW_COLS
 LEAD_ROLES = ("팀장", "관리자", "Manager", "Lead")
 
@@ -182,6 +187,8 @@ def _next_no(nos, t):
 
 def add_prepurchase(who, item, qty, vendor="", amount="", use=""):
     """선구입 기록(1단계). 영수증·금액·구입처는 나중에 입력해도 저장된다."""
+    if pf.money_error({"금액": amount}):
+        return False, pf.money_error({"금액": amount})
     try:
         ss = ws._ss()
         if ss is None:
@@ -270,6 +277,8 @@ def send_back(no, actor, reason, reject=False):
 
 
 def accept(no, actor, amount=""):
+    if pf.money_error({"금액": amount}):
+        return False, pf.money_error({"금액": amount})
     return _simple(advance(no, actor, expect=("검토",), to="접수", stamp="접수일시", fields={"금액": amount},
                            note="접수" + (f" · 금액 {amount}" if amount else "")), "접수")
 
@@ -331,8 +340,51 @@ def fill(no, actor, fields, what=""):
     f = {k: v for k, v in fields.items() if str(v).strip()}
     if not f:
         return False, "입력한 내용이 없습니다."
+    if pf.money_error(f):
+        return False, pf.money_error(f)
     ok, msg, _ = advance(no, actor, expect=None, keep_status=True, fields=f, note="입력: " + ", ".join(f))
     return ok, (f"{no} 저장: {', '.join(f)}" if ok else msg)
+
+
+def _keep_text(v):
+    """0으로 시작하는 번호가 시트에서 숫자로 바뀌지 않게 글자로 저장."""
+    return "'" + v if v.isdigit() and v.startswith("0") else v
+
+
+def edit(no, actor, seen, new):
+    """'✏️ 입력값 수정' — 바뀐 항목만 쓴다(비우기 가능). 단계·상태·일시는 건드리지 않는다.
+    seen: 화면에서 본 값. 저장 직전 요청번호로 다시 읽어 다르면 저장하지 않는다.
+    반환 (성공, 메시지)."""
+    old = {c: str(seen.get(c, "")).strip() for c in EDIT_COLS}
+    changes = {c: str(new[c]).strip() for c in EDIT_COLS if c in new and str(new[c]).strip() != old[c]}
+    if not changes:
+        return False, "바뀐 항목이 없습니다."
+    if pf.money_error(changes):
+        return False, pf.money_error(changes)
+    try:
+        ss = ws._ss()
+        if ss is None:
+            return False, "Sheets 미연결"
+        sh = ss.worksheet(SHEET)
+        rows = sh.get_all_values()
+        head = [str(h).strip() for h in (rows[0] if rows else [])]
+        idx = next((i for i, r in enumerate(rows) if i and r and r[0].strip() == no), None)
+        if idx is None:
+            return False, f"{no} 요청을 시트에서 찾지 못했습니다(삭제·이동?)."
+        cur = {c: (rows[idx][head.index(c)].strip() if c in head and head.index(c) < len(rows[idx]) else "")
+               for c in EDIT_COLS + ["이력"]}
+        if any(cur[c] != old[c] for c in EDIT_COLS):
+            load_requests.clear()
+            return False, f"{no}: 그 사이 값이 바뀌었습니다. 새 값을 확인한 뒤 다시 수정하세요."
+        head = _ensure_cols(sh, rows[0])
+        note = "수정: " + " · ".join(f"{c} {old[c] or '(빈칸)'} → {v or '(빈칸)'}" for c, v in changes.items())
+        vals = {c: (_keep_text(v) if c in ("주문번호", "인보이스 번호") else v) for c, v in changes.items()}
+        vals["이력"] = pf.append_history(cur["이력"], ws.now(), actor, note)
+        _put(sh, head, idx + 1, vals)
+        load_requests.clear()
+        return True, f"{no} 수정 저장: {', '.join(changes)}"
+    except Exception as e:
+        return False, f"저장 실패: {e}"
 
 
 def add_receipt(no, actor, files):

@@ -453,7 +453,7 @@ def complete_work(wo_no, worker, *, at=None, workers=None, deduct_min=0,
             _write(ws_m, ups)
 
         todo = _todo_row(w["할일#"])
-        if todo is not None and todo["상태"] != "완료":
+        if todo is not None and todo["상태"] not in ("완료", "취소"):     # 취소한 일은 완료로 덮지 않음
             from todo_store import update_status
             update_status(int(todo["_row"]), "완료", f"{wo_no} 완료({', '.join(names)})",
                           worker, todo["비고"], number=todo["번호"])

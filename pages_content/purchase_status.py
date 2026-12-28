@@ -13,6 +13,7 @@ NONE_LOC = "(나중에 입력)"
 
 def _flash(res):
     st.session_state.pr_flash = res
+    st.session_state.pop("pr_ed", None)          # 값이 바뀌었을 수 있으니 수정 칸을 새로 채움
     st.rerun()
 
 
@@ -31,6 +32,7 @@ def _records(me, role):
     for r in recs:
         r["_k"], r["_n"], r["_done"] = pf.kind_of(r), pf.stage_no(r), pf.is_done(r)
         r["_w"], r["_m"] = pf.warnings(r, now), pf.missing(r)
+        r["_bad"] = pf.is_buyer(me, role) and pf.bad_amount(r["금액"])
         if str(r.get("상태", "")).strip() == pf.RETURNED:
             r["_w"] = ["보완 요청됨"] + r["_w"]
     return recs, now
@@ -89,6 +91,8 @@ def _label(r, today):
         nxt = pf.next_step(r)
         bits.append(f"{pf.dots(r)} {pf.stage_name(r)}" + (f" → 다음 {nxt}" if nxt else " ✔ 완료"))
     bits += [f"⚠ {w}" for w in r["_w"]]
+    if r.get("_bad"):
+        bits.append(f"⚠ {pf.BAD_AMOUNT}")
     if r["_m"]:
         bits.append("📝 나중에 입력: " + " / ".join(r["_m"]))
     return " · ".join(bits)
@@ -106,8 +110,9 @@ def _detail(r, me, role):
     no, buyer, lead = r["요청번호"], pf.is_buyer(me, role), pf.is_lead(role)
     st.markdown(f"**{no} · {r['품명']} × {r['수량']}**" + (" · [선구입]" if r["_k"] == pf.KIND_PRE else ""))
     facts = [("요청자", r["요청자"]), ("요청일시", r["요청일시"]), ("필요일", r["필요일"]), ("용도", r["용도"]),
-             ("할 일", f"#{r['할 일#']}" if r["할 일#"] else ""), ("금액", r["금액"]), ("업체", r["업체"]),
-             ("주문번호", r["주문번호"]), ("예상 입고일", r["예상 입고일"]), ("입고자", r["입고자"]),
+             ("할 일", f"#{r['할 일#']}" if r["할 일#"] else ""), ("금액", r["금액"]), ("세금", r["세금"]),
+             ("운송비", r["운송비"]), ("업체", r["업체"]), ("주문번호", r["주문번호"]),
+             ("인보이스", r["인보이스 번호"]), ("인보이스 날짜", r["인보이스 날짜"]), ("예상 입고일", r["예상 입고일"]), ("입고자", r["입고자"]),
              ("보관 위치", r["보관 위치"]), ("사유", r["사유"]), ("사용 할 일", f"#{r['사용 할 일#']}" if r["사용 할 일#"] else "")]
     st.caption(" · ".join(f"{k} {v}" for k, v in facts if v))
     for i, u in enumerate(_links(r["영수증"]), 1):
@@ -190,6 +195,73 @@ def _detail(r, me, role):
 
     if r["_m"] and not r["_done"] or (r["_m"] and r["_k"] == pf.KIND_PRE):
         _fill_form(r, me)
+    if buyer:
+        _edit_form(r, me)
+
+
+def _edit_form(r, me):
+    """✏️ 입력값 수정 (구매 담당·팀장) — 현재 값을 채워 보여 주고 바뀐 항목만 저장."""
+    no = r["요청번호"]
+    state = st.session_state.get("pr_ed")
+    # 처음 열 때 본 값을 기억해 저장 때 비교. 닫았다 다시 열면(입력칸이 사라졌으면) 새로 읽은 값으로 채움
+    if not state or state["no"] != no or f"ed_금액_{no}_{state['n']}" not in st.session_state:
+        n = st.session_state.get("pr_ed_n", 0) + 1
+        st.session_state.pr_ed_n = n
+        state = st.session_state.pr_ed = {"no": no, "n": n, "sure": False,
+                                          "seen": {c: str(r[c]).strip() for c in ps.EDIT_COLS}}
+    seen, k = state["seen"], f"{no}_{state['n']}"
+    with st.expander("✏️ 입력값 수정", expanded=False):
+        st.caption("금액은 세금·운송비를 포함한 총액입니다. 세금·운송비는 그중 내역이라 합계에 더하지 않습니다.")
+        if pf.bad_amount(seen["금액"]):
+            st.caption(f"⚠ {pf.BAD_AMOUNT} — 지금 값은 숫자로 읽을 수 없어 합계에서 빠집니다.")
+        new = {}
+
+        def text(col, label=None):
+            v = st.text_input(label or col, value=seen[col], key=f"ed_{col}_{k}")
+            new[col] = seen[col] if v.split() == seen[col].split() else v.strip()
+
+        def day(col):
+            old = pf.parse_d(seen[col])
+            d = st.date_input(col, value=old, format="YYYY-MM-DD", key=f"ed_{col}_{k}")
+            if seen[col] and not old:
+                st.caption(f"지금 값: {seen[col]} — 날짜를 새로 고르지 않으면 그대로 둡니다.")
+                new[col] = f"{d:%Y-%m-%d}" if d else seen[col]
+            else:
+                new[col] = seen[col] if d == old else (f"{d:%Y-%m-%d}" if d else "")
+
+        with st.form(f"pr_ed_{k}", border=False):
+            text("금액", "금액 (총액)")
+            c1, c2 = st.columns(2)
+            with c1:
+                text("세금")
+            with c2:
+                text("운송비")
+            text("업체", "업체·구입처")
+            text("주문번호")
+            text("인보이스 번호")
+            day("인보이스 날짜")
+            day("예상 입고일")
+            labels = {x.split(" · ")[0].strip(): x for x in _locations()}
+            opts = list(dict.fromkeys(["", *labels, seen["보관 위치"]]))
+            new["보관 위치"] = st.selectbox("보관 위치", opts, index=opts.index(seen["보관 위치"]), key=f"ed_loc_{k}",
+                                          format_func=lambda x: labels.get(x, x) or "(빈칸)")
+            text("사유")
+            text("사용 할 일#", "사용 할 일 번호")
+            new["사용 할 일#"] = new["사용 할 일#"].lstrip("#")
+            slot = st.empty()
+            sure = state["sure"] and slot.checkbox("빈칸으로 지우는 것이 맞습니다", key=f"ed_sure_{k}")
+            if st.form_submit_button("💾 수정 저장", type="primary", width="stretch"):
+                emptied = [c for c in ps.EDIT_COLS if seen[c] and not new[c]]
+                if emptied and not sure:
+                    if not state["sure"]:
+                        state["sure"] = True
+                        slot.checkbox("빈칸으로 지우는 것이 맞습니다", key=f"ed_sure_{k}")
+                    st.warning(f"{' · '.join(emptied)} 값을 지웁니다. 맞으면 체크하고 다시 저장하세요.")
+                else:
+                    ok, msg = ps.edit(no, me, seen, new)
+                    if ok or "그 사이" in msg:
+                        _flash((ok, msg))
+                    st.error(msg)
 
 
 def _fill_form(r, me):
@@ -242,10 +314,14 @@ def _month_summary(recs):
             m = by.setdefault(str(r["요청일시"])[:7], {"n": 0, "sum": 0.0, "items": []})
             m["n"] += 1
             m["sum"] += pf.num(r["금액"]) or 0.0
+            if pf.bad_amount(r["금액"]):
+                m.setdefault("bad", []).append(r["요청번호"])
             m["items"].append(r["품명"])
         for mo in sorted(by, reverse=True):
             m = by[mo]
             st.markdown(f"**{mo}** · {m['n']}건 · ${m['sum']:,.2f} · " + ", ".join(sorted(set(m["items"]))))
+            if m.get("bad"):
+                st.caption(f"⚠ {pf.BAD_AMOUNT} {len(m['bad'])}건 (합계에서 제외): {', '.join(m['bad'])}")
         rep = [n for n, c in Counter(r["품명"].strip() for r in pre).items() if c >= 2]
         if rep:
             st.info("🔁 같은 품목이 반복되었습니다: " + ", ".join(rep) + " — 상비 재고(계획 구매)로 전환을 검토해 보세요.")

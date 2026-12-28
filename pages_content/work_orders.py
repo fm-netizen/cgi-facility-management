@@ -166,7 +166,7 @@ def _tab_my(data, me, role):
 
 
 def _tab_issue(data, me):
-    from todo_store import load_todos
+    from todo_store import load_todos, without_cancelled
     todos = load_todos()
     linked = set(data["wo"]["할일#"])
     src = st.radio("발행 방식", ["할 일에서 선택", "신규 작업"], horizontal=True, key="iss_src")
@@ -175,8 +175,8 @@ def _tab_issue(data, me):
         if todos is None:
             st.warning("할 일 목록을 불러올 수 없습니다.")
             return
-        cand = todos[(todos["상태"] != "완료") & todos["분류"].isin(["시설", "공사"])
-                     & ~todos["번호"].astype(str).isin(linked)]
+        cand = without_cancelled(todos[(todos["상태"] != "완료") & todos["분류"].isin(["시설", "공사"])
+                                       & ~todos["번호"].astype(str).isin(linked)])
         if cand.empty:
             st.info("발행할 할 일이 없습니다.")
             return

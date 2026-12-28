@@ -7,6 +7,7 @@ import streamlit as st
 
 from pages_content.field_input import _check_pin
 from todo_store import ALREADY_MSG, add_assignee, add_note, load_todos, set_assignee, today
+from todo_store import cancel_todo, is_cancelled, without_cancelled
 from user_ctx import current_user, is_manager, login_role, workers
 import photo_store as ps
 import wo_store as ws
@@ -107,6 +108,33 @@ def _assign_box(r, actor):
         except Exception:
             pass
         st.session_state.today_flash = (ok, f"#{r['번호']} {msg}")
+        st.rerun()
+
+
+def _struck(number, title):
+    """취소된 할 일 — 회색 + 취소선."""
+    return f":gray[~~#{number} {_esc(title)}~~ · 취소된 일]"
+
+
+def _cancel_box(r, actor, where):
+    """🚫 팀장 전용 — 할 일 상태를 '취소'로 (확인 1회). 행은 지우지 않는다."""
+    no = str(r["번호"])
+    if r["상태"] == "완료" or is_cancelled(r["상태"]):
+        return
+    key = f"cx_{where}_{no}"
+    if st.session_state.get("cx_sure") != key:
+        st.button("🚫 이 일 취소 (팀장)", key=key, width="stretch",
+                  on_click=st.session_state.__setitem__, args=("cx_sure", key))
+        return
+    d = ws.load_all()
+    left = [] if d is None else d["wo"][(d["wo"]["할일#"] == no) & d["wo"]["상태"].isin(ws.OPEN_WO)]["WO번호"].tolist()
+    st.warning(f"#{no}을(를) 취소할까요? 지우지 않고 '취소'로 표시해 목록·건수에서 뺍니다."
+               + (f"  \n열린 작업지시서 {', '.join(left)}는 그대로 남습니다." if left else ""))
+    c1, c2 = st.columns(2)
+    c2.button("아니요", key=f"{key}_no", width="stretch", on_click=st.session_state.pop, args=("cx_sure", None))
+    if c1.button("네, 취소", key=f"{key}_yes", type="primary", width="stretch"):
+        st.session_state.pop("cx_sure", None)
+        st.session_state.today_flash = cancel_todo(no, actor)
         st.rerun()
 
 
@@ -284,7 +312,7 @@ def _team_area(open_df, df, me, role, t, rdata, lead_wait):
             st.divider()
             routine.lead_edit(rdata, me)
         else:
-            _team_search(open_df, me, role, t)
+            _team_search(open_df, df, me, role, t)
 
 
 def show():
@@ -311,7 +339,7 @@ def show():
         routine.mine_section(me, rdata)
         st.warning("⚠️ 할 일 관리표를 불러올 수 없습니다.")
         return
-    open_df = df[df["상태"] != "완료"].copy()
+    open_df = without_cancelled(df[df["상태"] != "완료"]).copy()
     urgent = open_df["긴급도"].str.startswith(("P1", "P2"))
     unassigned = open_df["담당자"].str.strip() == ""
     lead_wait = unassigned & open_df["비고"].str.contains(LEAD_TAG, regex=False)
@@ -462,6 +490,8 @@ def _claim(r, me, actor):
         return False, f"이미 {str(cur['담당자']).strip()} 님이 맡았습니다 (덮어쓰지 않음)"
     if cur["상태"] == "완료":
         return False, "이미 완료된 일입니다"
+    if is_cancelled(cur["상태"]):
+        return False, "취소된 일입니다"
     note = "담당 맡음" if actor == me else f"담당 지정 → {me} (팀장 대리)"
     return set_assignee(int(cur["_row"]), me, note, actor, cur["비고"], number=cur["번호"])
 
@@ -483,7 +513,7 @@ def _join(r, me, actor):
     return ok, msg
 
 
-def _team_search(open_df, me, role, t):
+def _team_search(open_df, df, me, role, t):
     """👥 팀 전체 ▸ 할 일 — 내 것 제외 목록·검색, 처리 완료(실제 작업자 기록), 내가 맡기."""
     from todo_store import update_status
     span = st.segmented_control("기간", SPANS, default="오늘", key="ts_span",
@@ -511,8 +541,13 @@ def _team_search(open_df, me, role, t):
         others = _sort_mine(base[(base["번호"].astype(str) == k) | hay.str.contains(k, regex=False)], t)
     st.caption(f"{len(others)}건" + (f" (맨 위 {npool}건은 담당 없는 '공용')" if npool else "")
                + " · 줄을 누르면 처리 완료·내가 맡기·같이 하기가 나옵니다 (지연 건 포함)")
+    num = q.strip().lstrip("#")
+    gone = df[(df["번호"].astype(str) == num) & df["상태"].map(is_cancelled).astype(bool)] if num.isdigit() else df.iloc[0:0]
+    for _, x in _visible(gone, login_role()).iterrows():        # 번호 조회 — 취소 건은 읽기 전용
+        st.markdown(_struck(x["번호"], x["할 일"]))
     if others.empty:
-        st.caption("해당 기간 할 일 없음")
+        if gone.empty:
+            st.caption("해당 기간 할 일 없음")
         return
     r = _table(others, t, "tbl_team", {}, owner=True)
     if r is None:
@@ -535,6 +570,8 @@ def _team_search(open_df, me, role, t):
             st.rerun()
         st.caption(f"기존 담당({r['담당자']})은 그대로 두고 내 이름만 추가합니다. "
                    "추가하면 내 할 일에서 작업 화면으로 시작·시간·■ 완료 보고를 할 수 있습니다.")
+    if is_manager(login_role()):
+        _cancel_box(r, actor, "tm")
     with st.form(f"ts_form_{r['번호']}"):
         st.markdown(f"**#{r['번호']} {r['할 일']}**  \n담당 {r['담당자'] or '팀 공용'} · "
                     f"{_due_txt(r['마감일'], t)} · {r['상태']}")
@@ -912,7 +949,9 @@ def _record_editor(pick, df, d, me):
     if kind == "T" and r is None:
         return
     with st.container(border=True):
-        if r is not None:
+        if r is not None and is_cancelled(r["상태"]):
+            _head(_struck(r["번호"], r["할 일"]))
+        elif r is not None:
             _head(f"**#{r['번호']} {r['할 일']}**")
         else:
             _head(f"**{wo_key}**")
@@ -970,7 +1009,7 @@ def team_status():
         st.caption("할 일 관리표를 불러올 수 없습니다.")
         return
     t = today()
-    open_df = df[df["상태"] != "완료"]
+    open_df = without_cancelled(df[df["상태"] != "완료"])
     unassigned = open_df["담당자"].str.strip() == ""
     rows = []
     for n in (workers()["이름"].tolist() if workers() is not None else []):

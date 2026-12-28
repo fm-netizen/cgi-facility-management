@@ -61,13 +61,28 @@ def parse_d(s):
     return d.date() if d else None
 
 
+_NUM = re.compile(r"\$?\s*(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)")
+MONEY_COLS = ("금액", "세금", "운송비")
+BAD_AMOUNT = "금액 확인 필요"
+
+
 def num(s):
-    """'$1,200.50' → 1200.5, 비었거나 숫자가 아니면 None."""
-    t = re.sub(r"[^\d.]", "", str(s or ""))
-    try:
-        return float(t) if t else None
-    except ValueError:
+    """'$1,200.50' → 1200.5. 숫자 하나로 읽을 수 없으면(빈칸·설명이 섞인 값) None."""
+    t = str(s or "").strip()
+    if not _NUM.fullmatch(t):
         return None
+    return float(t.replace("$", "").replace(",", "").strip())
+
+
+def bad_amount(s):
+    """값은 있는데 숫자 하나로 읽을 수 없음."""
+    return bool(str(s or "").strip()) and num(s) is None
+
+
+def money_error(fields):
+    """저장 전 검사 — 금액·세금·운송비가 숫자가 아니면 안내문, 괜찮으면 ''."""
+    bad = [c for c in MONEY_COLS if bad_amount(fields.get(c))]
+    return f"{' · '.join(bad)}: 숫자만 입력하세요 (예: 95.60 — $와 , 는 가능). 저장하지 않았습니다." if bad else ""
 
 
 def kind_of(rec):

@@ -6,6 +6,7 @@ import streamlit as st
 
 from sheets_config import TASK_TRACKER_URL, MASTER_SHEET_URL
 from todo_store import load_todos, today
+from todo_store import without_cancelled
 from ui_links import link_buttons
 
 COLS = ["번호", "정기 ID", "할 일", "마감일", "상태", "비고"]
@@ -30,7 +31,7 @@ def show(embedded=False):
     if df is None:
         st.warning("⚠️ 할 일 관리표를 불러올 수 없습니다.")
         return
-    pm = df[df["정기 ID"].str.strip() != ""].copy()
+    pm = without_cancelled(df[df["정기 ID"].str.strip() != ""]).copy()
     if pm.empty:
         st.info("정기 ID가 지정된 할 일이 없습니다.")
         return

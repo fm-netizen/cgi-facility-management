@@ -4,7 +4,7 @@ import plotly.express as px
 from sheets_config import MASTER_SHEET_URL, TASK_TRACKER_URL, DRIVE_FOLDER_URL, SLACK_URL, PROJECT_FOLDERS
 import asset_store as A
 from ui_links import link_buttons
-from todo_store import load_todos, summarize, today
+from todo_store import load_todos, summarize, today, without_cancelled
 
 LIST_COLS = ["번호", "할 일", "우선순위", "마감일", "상태"]
 
@@ -104,7 +104,7 @@ def show(embedded=False):
 
     st.markdown("---")
     st.subheader("📊 구분별 미완료")
-    open_df = df[df["상태"] != "완료"]
+    open_df = without_cancelled(df[df["상태"] != "완료"])
     if open_df.empty:
         st.caption("미완료 항목 없음")
     else:

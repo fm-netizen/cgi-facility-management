@@ -19,8 +19,18 @@ GROUPS = ["시설 운영", "공사 (RTU·제습기)", "공사 (Gym)", "공사 (2
           "행정(인스펙션)", "하우스", "BR 지역", "기타"]
 CATEGORIES = ["시설", "공사", "재무", "인사", "기타"]
 PRIORITIES = ["높음", "보통", "낮음"]
-STATUSES = ["진행 전", "진행 중", "보류", "완료"]
+CANCELLED = "취소"          # 삭제 대신 쓰는 상태 — 목록·건수에서 뺀다 (행은 남김)
+STATUSES = ["진행 전", "진행 중", "보류", "완료", CANCELLED]
 OPEN_STATUSES = ["진행 전", "진행 중", "보류"]
+
+
+def is_cancelled(status) -> bool:
+    return str(status or "").strip() == CANCELLED
+
+
+def without_cancelled(df):
+    """목록·건수를 만들 때 취소 건을 뺀다 (load_todos 자체는 거르지 않음 — 번호 조회·쓰기용)."""
+    return df[~df["상태"].map(is_cancelled).astype(bool)]
 
 
 def today() -> date:
@@ -83,6 +93,7 @@ def to_frame(values):
 
 def summarize(df):
     t = today()
+    df = without_cancelled(df)
     open_df = df[df["상태"] != "완료"]
     overdue = open_df[open_df["마감일"].notna() & (open_df["마감일"] < t)]
     due_soon = open_df[open_df["마감일"].notna()
@@ -281,6 +292,8 @@ def add_assignee(number, name, note="담당 추가", author=""):
             return False, f"#{number}을(를) 찾지 못했습니다 — 새로고침 후 다시 시도하세요"
         if cell("상태") == "완료":
             return False, "이미 완료된 일입니다"
+        if is_cancelled(cell("상태")):
+            return False, "취소된 일입니다"
         names = _split_names(cell("담당자"))
         if name in names:
             return True, ALREADY_MSG
@@ -293,6 +306,43 @@ def add_assignee(number, name, note="담당 추가", author=""):
                         value_input_option="USER_ENTERED")
         load_todos.clear()
         return True, f"담당 추가: {', '.join(names + [name])}"
+    except Exception as e:
+        return False, f"저장 실패: {e}"
+
+
+def cancel_todo(number, author):
+    """팀장 [이 일 취소]: #번호로 행을 다시 찾아 상태만 '취소'로 바꾸고 비고에 남긴다 (행 삭제 없음).
+    완료·취소 건은 거부. 반환 (성공, 메시지)."""
+    try:
+        ws = _worksheet()
+        if ws is None:
+            return False, "Sheets 미연결"
+        row = _locate(ws, 0, number)
+        if row is None:
+            load_todos.clear()
+            return False, f"#{number}을(를) 찾지 못했습니다 — 새로고침 후 다시 시도하세요"
+        vr = ws.batch_get([f"A{HEADER_ROW}:S{HEADER_ROW}", f"A{row}:S{row}"])
+        head = [str(h).strip() for h in (vr[0][0] if vr and vr[0] else [])]
+        cells = list(vr[1][0]) if len(vr) > 1 and vr[1] else []
+        pos = {c: (head.index(c) if c in head else COLUMNS.index(c)) for c in ("번호", "완료일", "상태", "비고")}
+
+        def cell(c):
+            return str(cells[pos[c]]).strip() if pos[c] < len(cells) else ""
+        if cell("번호") != str(number).strip():
+            load_todos.clear()
+            return False, f"#{number}을(를) 찾지 못했습니다 — 새로고침 후 다시 시도하세요"
+        if cell("상태") == "완료" or is_cancelled(cell("상태")):
+            load_todos.clear()
+            return False, f"#{number}은(는) 이미 {cell('상태')} 상태입니다"
+        t = today()
+        tag = f"{t.month}/{t.day} {author}: 취소 (이전 상태 {cell('상태') or '-'})"
+        cur = cell("비고")
+        letter = lambda c: chr(65 + pos[c])
+        ws.batch_update([{"range": f"{letter('상태')}{row}", "values": [[CANCELLED]]},
+                         {"range": f"{letter('비고')}{row}", "values": [[f"{cur} / {tag}" if cur else tag]]}],
+                        value_input_option="USER_ENTERED")
+        load_todos.clear()
+        return True, f"#{number} 취소 처리 (목록·건수에서 제외)"
     except Exception as e:
         return False, f"저장 실패: {e}"
 
